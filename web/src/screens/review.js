@@ -68,7 +68,7 @@ export function mountReview(container) {
         }
 
          for (const page of pages) {
-           if (page.ocr_error || page.ocr_review_reason || !page.text) {
+           if (page.ocr_error || (page.needs_ocr && !page.text)) {
              items.push({ doc, page, kind: "pageError" });
            }
          }
