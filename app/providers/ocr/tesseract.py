@@ -1,6 +1,23 @@
 """Tesseract OCR provider.
 
 Printed-text OCR via pytesseract (`image_to_data`) with OpenCV preprocessing.
+
+IMPORTANT: pytesseract is only a Python wrapper around the standalone tesseract
+executable. It does not install, bundle, or locate the engine for you, so the
+system binary must be installed separately. Otherwise the local OCR tier fails
+and the OCR service falls back to the vision provider when one is configured
+(or marks the document for review when it is not):
+
+  Windows:  winget install UB-Mannheim.TesseractOCR
+            (or the installer from https://github.com/UB-Mannheim/tesseract/wiki)
+  macOS:    brew install tesseract
+  Debian/Ubuntu: sudo apt-get install tesseract-ocr
+  Fedora:   sudo dnf install tesseract
+
+Verify with `tesseract --version`. For non-English text install the matching
+language data (`tesseract-ocr-<lang>` on Debian/Ubuntu, or the installer's
+language option) and check `tesseract --list-langs`; the default is `eng`.
+
 Imports of pytesseract / cv2 are lazy so this module can be imported even when
 the system tesseract binary is not installed (tests mock the provider).
 """

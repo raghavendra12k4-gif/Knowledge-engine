@@ -18,6 +18,8 @@ dependencies = [
     "pillow",
     "opencv-python-headless",
     "numpy",
+    # pytesseract is only a wrapper: the standalone `tesseract` executable must
+    # be installed separately (see app/providers/ocr/tesseract.py).
     "pytesseract",
     "sse-starlette",
     "transformers",

@@ -1,6 +1,8 @@
 import time
 from pathlib import Path
 
+import pytest
+
 from app.core.db import connect, run_migrations
 from app.providers.ocr.base import OCRLine, OCRProvider
 from app.providers.ocr.vision import _parse_vision_response
@@ -15,9 +17,15 @@ from app.services.ocr import OCRService
 
 
 class _FakeProvider(OCRProvider):
-    def __init__(self, name: str, lines: list[OCRLine]):
+    def __init__(
+        self,
+        name: str,
+        lines: list[OCRLine],
+        error: Exception | None = None,
+    ):
         self._name = name
         self.lines = lines
+        self.error = error
         self.calls = 0
 
     @property
@@ -26,6 +34,8 @@ class _FakeProvider(OCRProvider):
 
     def read(self, image_path: Path, language: str | None = None) -> list[OCRLine]:
         self.calls += 1
+        if self.error is not None:
+            raise self.error
         return self.lines
 
 
@@ -56,6 +66,94 @@ def test_tiered_ocr_uses_vision_once_and_caches(tmp_path):
     assert second.result.provider == "vision"
     assert local.calls == 1
     assert vision.calls == 1
+
+
+def test_local_ocr_unavailable_falls_back_to_vision(tmp_path):
+    image = tmp_path / "page.png"
+    image.write_bytes(b"image")
+    local = _FakeProvider(
+        "tesseract",
+        [],
+        error=RuntimeError("tesseract is not installed or not on PATH"),
+    )
+    vision = _FakeProvider(
+        "vision",
+        [OCRLine(text="handwriting", bbox=[0, 0, 10, 10], confidence=0.9)],
+    )
+    service = OCRService(
+        local,
+        vision,
+        cache_dir=tmp_path / "cache",
+        confidence_threshold=0.6,
+        language="eng",
+    )
+
+    decision = service.read(image)
+
+    assert decision.result.provider == "vision"
+    assert decision.used_vision is True
+    assert [line.text for line in decision.result.lines] == ["handwriting"]
+    assert local.calls == 1
+    assert vision.calls == 1
+
+    cached = service.read(image)
+    assert cached.from_cache
+    assert cached.result.provider == "vision"
+    assert vision.calls == 1
+
+
+def test_real_tesseract_missing_binary_falls_back_to_vision(tmp_path):
+    from unittest.mock import patch
+
+    import pytesseract
+    from PIL import Image
+
+    from app.providers.ocr.tesseract import TesseractOCRProvider
+    from app.providers.ocr.vision import VisionOCRProvider
+
+    image = tmp_path / "page.png"
+    Image.new("RGB", (80, 40), "white").save(image)
+
+    local = TesseractOCRProvider()
+    vision = VisionOCRProvider(
+        llm_call=lambda path, prompt: '[{"text":"hello","bbox":[0,0,80,40],"confidence":0.9}]'
+    )
+    # pytesseract is only a wrapper; a missing binary surfaces as TesseractNotFoundError.
+    with patch.object(
+        pytesseract,
+        "image_to_data",
+        side_effect=pytesseract.TesseractNotFoundError(),
+    ):
+        service = OCRService(local, vision, cache_dir=tmp_path / "cache")
+        decision = service.read(image)
+
+    assert decision.result.provider == "vision"
+    assert [line.text for line in decision.result.lines] == ["hello"]
+
+
+def test_local_ocr_unavailable_without_vision_propagates(tmp_path):
+    image = tmp_path / "page.png"
+    image.write_bytes(b"image")
+    local = _FakeProvider(
+        "tesseract",
+        [],
+        error=RuntimeError("tesseract is not installed or not on PATH"),
+    )
+    service = OCRService(local, None, cache_dir=tmp_path / "cache")
+
+    with pytest.raises(RuntimeError, match="not installed"):
+        service.read(image)
+
+
+def test_local_and_vision_failures_report_both(tmp_path):
+    image = tmp_path / "page.png"
+    image.write_bytes(b"image")
+    local = _FakeProvider("tesseract", [], error=RuntimeError("local down"))
+    vision = _FakeProvider("vision", [], error=RuntimeError("vision down"))
+    service = OCRService(local, vision, cache_dir=tmp_path / "cache")
+
+    with pytest.raises(RuntimeError, match="local down.*vision down"):
+        service.read(image)
 
 
 def test_vision_response_marks_unreadable_regions():

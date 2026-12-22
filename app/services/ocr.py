@@ -2,8 +2,10 @@
 
 Tiered approach (spec A3):
   1. Try cheap local OCR (tesseract) first.
-  2. If mean line confidence is below threshold, fall back to the vision model.
-  3. Results are cached by image hash so the same image is never sent to the
+  2. If local OCR is unavailable/failing and vision is configured, use vision.
+  3. If local OCR returns low-confidence text and vision is configured, try
+     vision and keep it only when it is at least as confident.
+  4. Results are cached by image hash so the same image is never sent to the
      vision model twice.
 
 Chunks derived from OCR lines below the confidence threshold are flagged
@@ -13,6 +15,7 @@ Chunks derived from OCR lines below the confidence threshold are flagged
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,6 +27,8 @@ from app.services.ingest import hash_file
 
 DEFAULT_CONFIDENCE_THRESHOLD = 0.60
 FLAGGED_CONFIDENCE = 0.0  # vision-marked unreadable ([?]) lines
+
+logger = logging.getLogger(__name__)
 
 
 def _now() -> str:
@@ -67,7 +72,6 @@ class OCRService:
         try:
             return json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
-            logger = __import__("logging").getLogger(__name__)
             logger.warning("Corrupt OCR cache entry %s, ignoring", path)
             return None
 
@@ -76,6 +80,21 @@ class OCRService:
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
         tmp.replace(path)
+
+    def _read_local(
+        self, image_path: Path, lang: str | None
+    ) -> tuple[list[OCRLine], Exception | None]:
+        """Read with the local provider, capturing failure instead of aborting.
+
+        Returns the lines (empty when the provider failed) and the exception so
+        the caller can distinguish "local OCR unavailable/failed" from "local
+        OCR returned low-quality text".
+        """
+        try:
+            return self.local_provider.read(image_path, language=lang), None
+        except Exception as exc:
+            logger.warning("Local OCR (%s) failed: %s", self.local_provider.name, exc)
+            return [], exc
 
     # ------------------------------------------------------------------ core
     def _image_hash(self, image_path: Path) -> str:
@@ -132,27 +151,64 @@ class OCRService:
                         from_cache=True,
                     )
             except (KeyError, TypeError, ValueError):
-                logger = __import__("logging").getLogger(__name__)
                 logger.warning("Invalid OCR cache entry %s, ignoring", self._cache_path(image_hash))
 
-        # 2. Tiered: local OCR first.
-        local_lines = self.local_provider.read(image_path, language=lang)
+        # 2. Tiered: local OCR first.  If it fails (e.g. the tesseract binary is
+        # not installed), do not abandon extraction: fall through to vision when
+        # a vision provider is configured.
+        local_lines, local_error = self._read_local(image_path, lang)
         local_mean = mean_confidence(local_lines)
 
         used_vision = False
         chosen_lines = local_lines
         chosen_provider = self.local_provider.name
 
+        if local_error is not None and self.vision_provider is None:
+            # Nothing better available; preserve the original failure so callers
+            # (and the review UI) can report why extraction is incomplete.
+            raise local_error
+
         if force_vision and self.vision_provider is not None:
-            chosen_lines = self.vision_provider.read(image_path, language=lang)
+            try:
+                chosen_lines = self.vision_provider.read(image_path, language=lang)
+            except Exception as exc:
+                if local_error is not None:
+                    raise RuntimeError(
+                        f"Local OCR ({self.local_provider.name}) failed: {local_error}; "
+                        f"vision OCR ({self.vision_provider.name}) failed: {exc}"
+                    ) from exc
+                raise
             chosen_provider = self.vision_provider.name
             used_vision = True
-        elif self.vision_provider is not None and local_mean < self.confidence_threshold:
-            # Low confidence -> try vision model (paid once per image).
-            vision_lines = self.vision_provider.read(image_path, language=lang)
+        elif self.vision_provider is not None and (
+            local_error is not None or local_mean < self.confidence_threshold
+        ):
+            # No usable local text (or low confidence) -> try the vision model
+            # (paid once per image, results cached below).
+            try:
+                vision_lines = self.vision_provider.read(image_path, language=lang)
+            except Exception as exc:
+                if local_error is not None:
+                    raise RuntimeError(
+                        f"Local OCR ({self.local_provider.name}) failed: {local_error}; "
+                        f"vision OCR ({self.vision_provider.name}) also failed: {exc}"
+                    ) from exc
+                raise
+
             vision_mean = mean_confidence(vision_lines)
-            # Only adopt vision if it improves confidence.
-            if vision_mean >= local_mean:
+            if local_error is not None:
+                if not vision_lines:
+                    raise RuntimeError(
+                        f"Local OCR ({self.local_provider.name}) failed: {local_error}; "
+                        f"vision OCR ({self.vision_provider.name}) returned no text"
+                    )
+                # There is no local baseline when local OCR failed, so accept
+                # whatever the vision model produced (including "[?]" markers).
+                chosen_lines = vision_lines
+                chosen_provider = self.vision_provider.name
+                used_vision = True
+            elif vision_mean >= local_mean:
+                # Only adopt vision if it improves confidence.
                 chosen_lines = vision_lines
                 chosen_provider = self.vision_provider.name
                 used_vision = True
