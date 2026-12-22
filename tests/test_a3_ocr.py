@@ -12,7 +12,7 @@ from app.services.chunks import (
     store_extraction,
     update_chunk_correction,
 )
-from app.services.extract import ExtractionResult
+from app.services.extract import ExtractionResult, extract_pdf
 from app.services.ocr import OCRService
 
 
@@ -380,3 +380,186 @@ def test_cache_invalidated_when_language_changes(tmp_path):
     service.language = "deu"
     service.read(image)
     assert local.calls == 2
+
+
+def test_mixed_pdf_scanned_page_ocr_failure_marks_needs_review(tmp_path, monkeypatch):
+    import pymupdf
+
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "data_dir", tmp_path / "data")
+
+    doc = pymupdf.open()
+    page = doc.new_page(width=200, height=200)
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 50, 50), False)
+    pix.clear_with(200)
+    page.insert_image(pymupdf.Rect(20, 20, 180, 180), pixmap=pix)
+    pdf = tmp_path / "scan.pdf"
+    doc.save(pdf)
+    doc.close()
+
+    failing_ocr = _FakeProvider("tesseract", [], error=RuntimeError("ocr engine failed"))
+    service = OCRService(
+        failing_ocr,
+        None,
+        cache_dir=tmp_path / "cache",
+        confidence_threshold=0.6,
+        language="eng",
+    )
+    result = extract_pdf(pdf, document_id=1, ocr_service=service)
+
+    assert result.status == "needs_review"
+    assert 1 in result.scanned_pages
+    assert result.pages[0].ocr_error == "ocr engine failed"
+    # Rendered page image asset persists even though OCR failed.
+    page_dir = settings.pages_dir / "1"
+    assert (page_dir / "page-0001.png").exists()
+
+
+def test_image_upload_no_usable_ocr_text_needs_review(client):
+    import io
+
+    from PIL import Image
+
+    image_buffer = io.BytesIO()
+    Image.new("RGB", (2, 2)).save(image_buffer, format="PNG")
+    response = client.post(
+        "/api/documents/upload",
+        files={"file": ("image.png", image_buffer.getvalue(), "image/png")},
+    )
+    assert response.status_code == 200
+    doc_id = response.json()["document"]["id"]
+    deadline = time.monotonic() + 8
+    document = None
+    while time.monotonic() < deadline:
+        document = client.get(f"/api/documents/{doc_id}").json()
+        if document["status"] not in ("queued", "processing"):
+            break
+        time.sleep(0.05)
+    assert document is not None
+    assert document["status"] == "needs_review"
+
+
+def test_vision_malformed_bbox_handled_gracefully():
+    lines = _parse_vision_response(
+        '[{"text":"hello","bbox":[1,2],"confidence":0.8},'
+        '{"text":"world","bbox":[10,20,30],"confidence":0.5},'
+        '{"text":"missing-bbox","confidence":0.5}]',
+        100,
+        100,
+    )
+    assert [line.text for line in lines] == ["hello", "world", "missing-bbox"]
+    # Malformed / missing bboxes fall back to the full image extent.
+    for line in lines:
+        assert line.bbox == [0.0, 0.0, 100.0, 100.0]
+
+
+def test_vision_malformed_bbox_does_not_crash_service(tmp_path):
+    image = tmp_path / "page.png"
+    image.write_bytes(b"image")
+    local = _FakeProvider(
+        "tesseract",
+        [OCRLine(text="uncertain", bbox=[0, 0, 10, 10], confidence=0.2)],
+    )
+    vision = _FakeProvider(
+        "vision",
+        [OCRLine(text="hello", bbox=[1, 2], confidence=0.9)],
+    )
+    service = OCRService(
+        local,
+        vision,
+        cache_dir=tmp_path / "cache",
+        confidence_threshold=0.6,
+        language="eng",
+    )
+    decision = service.read(image)
+    assert decision.result.provider == "vision"
+    assert decision.used_vision is True
+
+
+def test_reprocess_failure_mid_render_keeps_previous_page_assets(tmp_path, monkeypatch):
+    import pymupdf
+
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "data_dir", tmp_path / "data")
+
+    # Two-page scanned PDF: OCR fails on the second page after page 1 rendered.
+    doc = pymupdf.open()
+    for shade in (200, 100):  # distinct content -> distinct image hashes
+        page = doc.new_page(width=200, height=200)
+        pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 50, 50), False)
+        pix.clear_with(shade)
+        page.insert_image(pymupdf.Rect(20, 20, 180, 180), pixmap=pix)
+    pdf = tmp_path / "scan.pdf"
+    doc.save(pdf)
+    doc.close()
+
+    call = {"n": 0}
+
+    def fail_on_second(image_path, language=None):
+        call["n"] += 1
+        if call["n"] >= 2:
+            raise RuntimeError("ocr failed on page 2")
+        return []
+
+    failing_ocr = _FakeProvider("tesseract", [])
+    failing_ocr.read = fail_on_second  # type: ignore[method-assign]
+    service = OCRService(
+        failing_ocr,
+        None,
+        cache_dir=tmp_path / "cache",
+        confidence_threshold=0.6,
+        language="eng",
+    )
+    result = extract_pdf(pdf, document_id=1, ocr_service=service)
+
+    assert result.status == "needs_review"
+    assert 2 in result.scanned_pages
+    assert result.pages[1].ocr_error == "ocr failed on page 2"
+    # Both rendered page images remain on disk; failure did not wipe page assets.
+    page_dir = settings.pages_dir / "1"
+    assert (page_dir / "page-0001.png").exists()
+    assert (page_dir / "page-0002.png").exists()
+
+
+def test_cache_invalidated_when_vision_model_changes(tmp_path):
+    image = tmp_path / "page.png"
+    image.write_bytes(b"image")
+    local = _FakeProvider("tesseract", [OCRLine(text="x", bbox=[0, 0, 10, 10], confidence=0.9)])
+
+    vision_v1 = _FakeProvider("vision", [OCRLine(text="v1", bbox=[0, 0, 10, 10], confidence=0.95)])
+    vision_v2 = _FakeProvider("vision", [OCRLine(text="v2", bbox=[0, 0, 10, 10], confidence=0.99)])
+
+    service_v1 = OCRService(
+        local,
+        vision_v1,
+        cache_dir=tmp_path / "cache",
+        confidence_threshold=0.6,
+        language="eng",
+        vision_model="model-v1",
+    )
+    first = service_v1.read(image, force_vision=True)
+    assert first.result.provider == "vision"
+    assert first.from_cache is False
+    assert vision_v1.calls == 1
+
+    # Same image, same provider, but different vision model -> cache invalidated.
+    service_v2 = OCRService(
+        local,
+        vision_v2,
+        cache_dir=tmp_path / "cache",
+        confidence_threshold=0.6,
+        language="eng",
+        vision_model="model-v2",
+    )
+    second = service_v2.read(image, force_vision=True)
+    assert second.result.provider == "vision"
+    assert second.from_cache is False
+    assert [line.text for line in second.result.lines] == ["v2"]
+    assert vision_v2.calls == 1
+
+    # Re-run with v2 model is served from cache.
+    third = service_v2.read(image, force_vision=True)
+    assert third.from_cache is True
+    assert vision_v2.calls == 1

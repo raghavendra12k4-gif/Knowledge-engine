@@ -297,6 +297,7 @@ async def handle_ingest_job(payload: dict) -> dict:
             cache_dir=settings.ocr_cache_dir,
             confidence_threshold=settings.ocr_confidence_threshold,
             language=doc["language"] or settings.ocr_language,
+            vision_model=settings.ocr_vision_model,
         )
 
         task = asyncio.create_task(

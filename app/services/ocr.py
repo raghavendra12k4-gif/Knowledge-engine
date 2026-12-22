@@ -56,6 +56,7 @@ class OCRService:
         cache_dir: Path | None = None,
         confidence_threshold: float = DEFAULT_CONFIDENCE_THRESHOLD,
         language: str | None = None,
+        vision_model: str | None = None,
     ):
         self.local_provider = local_provider
         self.vision_provider = vision_provider
@@ -63,6 +64,7 @@ class OCRService:
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.confidence_threshold = confidence_threshold
         self.language = language
+        self.vision_model = vision_model
 
     # ------------------------------------------------------------------ cache
     def _cache_path(self, image_hash: str) -> Path:
@@ -113,6 +115,7 @@ class OCRService:
             "language": lang,
             "confidence_threshold": self.confidence_threshold,
             "vision_enabled": self.vision_provider is not None,
+            "vision_model": self.vision_model,
         }
 
     def _lines_to_payload(self, lines: list[OCRLine]) -> list[dict[str, Any]]:
