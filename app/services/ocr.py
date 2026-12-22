@@ -6,7 +6,10 @@ Tiered approach (spec A3):
   3. If local OCR returns low-confidence text and vision is configured, try
      vision and keep it only when it is at least as confident.
   4. Results are cached by image hash so the same image is never sent to the
-     vision model twice.
+     vision model twice.  A cached result is only reused when the processing
+     configuration that affects OCR output (language, confidence threshold,
+     vision availability) is unchanged; a cached low-confidence local result
+     is escalated to vision when vision becomes available later.
 
 Chunks derived from OCR lines below the confidence threshold are flagged
 (flagged=1) downstream so the review screen can surface them.
@@ -100,6 +103,18 @@ class OCRService:
     def _image_hash(self, image_path: Path) -> str:
         return hash_file(image_path)
 
+    def _config_snapshot(self, lang: str | None) -> dict[str, Any]:
+        """Configuration that affects OCR output, used to validate cache entries.
+
+        A cached entry is only reusable when this matches, so enabling vision
+        (or changing language/threshold) invalidates stale local results.
+        """
+        return {
+            "language": lang,
+            "confidence_threshold": self.confidence_threshold,
+            "vision_enabled": self.vision_provider is not None,
+        }
+
     def _lines_to_payload(self, lines: list[OCRLine]) -> list[dict[str, Any]]:
         return [
             {
@@ -135,21 +150,39 @@ class OCRService:
         image_hash = self._image_hash(image_path)
         lang = language or self.language
 
-        # 1. Cache hit -> never re-OCR (and never re-send to vision).
+        # 1. Cache hit.  A cached entry is only reusable when the processing
+        #    configuration that affects OCR output has not changed, and when it
+        #    is not a low-confidence local result that is now eligible for
+        #    vision escalation.
         cached = self._load_cache(image_hash)
         if cached is not None:
             try:
-                if cached.get("language") != lang:
+                snapshot = self._config_snapshot(lang)
+                cached_config = cached.get("config", {})
+                if cached.get("language") != lang or cached_config != snapshot:
+                    # Config changed (e.g. vision was enabled) -> re-process.
                     cached = None
                 else:
                     lines = self._payload_to_lines(cached["lines"])
                     provider = str(cached["provider"])
-                    result = self._build_result(image_path, image_hash, lines, provider, cached)
-                    return OCRDecision(
-                        result=result,
-                        used_vision=provider == "vision",
-                        from_cache=True,
-                    )
+                    mean_conf = float(cached.get("mean_confidence", 0.0))
+                    vision_considered = bool(cached.get("vision_considered", False))
+                    if (
+                        provider == self.local_provider.name
+                        and mean_conf < self.confidence_threshold
+                        and self.vision_provider is not None
+                        and not vision_considered
+                    ):
+                        # Cached local OCR is low confidence and vision is now
+                        # available: escalate instead of returning the stale result.
+                        cached = None
+                    else:
+                        result = self._build_result(image_path, image_hash, lines, provider, cached)
+                        return OCRDecision(
+                            result=result,
+                            used_vision=provider == "vision",
+                            from_cache=True,
+                        )
             except (KeyError, TypeError, ValueError):
                 logger.warning("Invalid OCR cache entry %s, ignoring", self._cache_path(image_hash))
 
@@ -160,6 +193,7 @@ class OCRService:
         local_mean = mean_confidence(local_lines)
 
         used_vision = False
+        vision_considered = False
         chosen_lines = local_lines
         chosen_provider = self.local_provider.name
 
@@ -169,6 +203,7 @@ class OCRService:
             raise local_error
 
         if force_vision and self.vision_provider is not None:
+            vision_considered = True
             try:
                 chosen_lines = self.vision_provider.read(image_path, language=lang)
             except Exception as exc:
@@ -185,6 +220,7 @@ class OCRService:
         ):
             # No usable local text (or low confidence) -> try the vision model
             # (paid once per image, results cached below).
+            vision_considered = True
             try:
                 vision_lines = self.vision_provider.read(image_path, language=lang)
             except Exception as exc:
@@ -227,6 +263,8 @@ class OCRService:
                 "image_hash": image_hash,
                 "language": lang,
                 "mean_confidence": mean,
+                "config": self._config_snapshot(lang),
+                "vision_considered": vision_considered,
                 "lines": self._lines_to_payload(chosen_lines),
                 "created_at": _now(),
             },
