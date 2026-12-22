@@ -49,8 +49,8 @@ def store_extraction(
         conn.execute(
             """INSERT INTO pages
                (document_id, page_no, image_path, width, height,
-                text, text_source, created_at, render_dpi, needs_ocr)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                text, text_source, created_at, render_dpi, needs_ocr, ocr_error)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 document_id,
                 page.page_no,
@@ -62,6 +62,7 @@ def store_extraction(
                 now,
                 getattr(page, "render_dpi", 150),
                 int(bool(getattr(page, "needs_ocr", False))),
+                page.ocr_error,
             ),
         )
     for chunk in result.chunks:
@@ -201,7 +202,7 @@ def update_chunk_correction(
 def list_pages_for_document(conn: sqlite3.Connection, document_id: int) -> list[dict]:
     rows = conn.execute(
         """SELECT id, document_id, page_no, image_path, width, height, text, text_source,
-                  created_at, render_dpi, needs_ocr
+                  created_at, render_dpi, needs_ocr, ocr_error
            FROM pages WHERE document_id = ? ORDER BY page_no""",
         (document_id,),
     ).fetchall()
@@ -211,7 +212,7 @@ def list_pages_for_document(conn: sqlite3.Connection, document_id: int) -> list[
 def get_page(conn: sqlite3.Connection, document_id: int, page_no: int) -> dict | None:
     row = conn.execute(
         """SELECT id, document_id, page_no, image_path, width, height, text, text_source,
-                  created_at, render_dpi, needs_ocr
+                  created_at, render_dpi, needs_ocr, ocr_error
            FROM pages WHERE document_id = ? AND page_no = ?""",
         (document_id, page_no),
     ).fetchone()

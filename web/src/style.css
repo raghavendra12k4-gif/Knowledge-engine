@@ -402,3 +402,9 @@ code {
 .review-status { min-height: 18px; font-size: 12px; color: var(--text-h); margin: 0; }
 .review-open { align-self: flex-start; font-size: 12px; padding: 4px 8px; }
 @media (max-width: 900px) { .review-body { grid-template-columns: 1fr; } }
+
+/* Page-error review cards (OCR failed on an entire page) */
+.review-card-page-error { border-left: 4px solid var(--bad); }
+.review-page-error { display: flex; flex-direction: column; gap: 8px; }
+.review-page-img { max-width: 100%; max-height: 300px; border: 1px solid var(--border); border-radius: 4px; background: #fff; display: block; }
+.review-page-error-msg { font-size: 12px; color: var(--bad); margin: 0; background: rgba(179, 38, 30, 0.08); padding: 6px 10px; border-radius: 4px; border: 1px dashed rgba(179, 38, 30, 0.3); }

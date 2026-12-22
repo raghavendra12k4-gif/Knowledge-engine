@@ -114,6 +114,7 @@ def list_pages(document_id: int, conn=Depends(get_db)):
                 "text": r["text"],
                 "text_source": r["text_source"],
                 "needs_ocr": bool(r["needs_ocr"]),
+                "ocr_error": r["ocr_error"],
                 "render_dpi": r["render_dpi"],
             }
             for r in rows
@@ -135,6 +136,7 @@ def get_page_route(document_id: int, page_no: int, conn=Depends(get_db)):
         "text": row["text"],
         "text_source": row["text_source"],
         "needs_ocr": bool(row["needs_ocr"]),
+        "ocr_error": row["ocr_error"],
         "render_dpi": row["render_dpi"],
     }
 

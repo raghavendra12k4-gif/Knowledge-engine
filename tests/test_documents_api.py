@@ -46,6 +46,7 @@ def _wait_for_status(client, doc_ids, status, timeout=8):
 
 def test_upload_mixed_files_and_duplicate(client):
     doc_ids = []
+    image_doc_id = None
     for filename, content, mime in _mixed_files():
         response = client.post(
             "/api/documents/upload",
@@ -56,10 +57,17 @@ def test_upload_mixed_files_and_duplicate(client):
         assert body["duplicate"] is False
         assert body["job_id"] > 0
         doc_ids.append(body["document"]["id"])
+        if filename == "image.png":
+            image_doc_id = body["document"]["id"]
 
-    docs = _wait_for_status(client, doc_ids, "ready")
-    states = [(d["kind"], d["status"], d["error"]) for d in docs]
-    assert all(d["status"] == "ready" for d in docs), states
+    # Non-image documents should be ready; image with no usable OCR text is
+    # flagged needs_review (Stage A3 OCR failure handling).
+    non_image_ids = [d for d in doc_ids if d != image_doc_id]
+    docs = _wait_for_status(client, non_image_ids, "ready")
+    assert all(d["status"] == "ready" for d in docs)
+
+    image_doc = client.get(f"/api/documents/{image_doc_id}").json()
+    assert image_doc["status"] == "needs_review"
 
     duplicate = client.post(
         "/api/documents/upload",

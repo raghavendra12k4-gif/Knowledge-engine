@@ -11,16 +11,16 @@ export function mountReview(container) {
     <div class="review">
       <div class="review-header">
         <a href="#/library" class="btn btn-link">← Back to Library</a>
-        <h2>Review flagged regions</h2>
-        <p class="review-subtitle">Low-confidence OCR chunks needing a human check. Saving a correction stores it as <code>text_source='manual'</code> and re-indexes it for search.</p>
+        <h2>Review OCR regions</h2>
+        <p class="review-subtitle">Low-confidence OCR chunks and pages where OCR yielded no usable text. Saving a correction stores it as <code>text_source='manual'</code> and re-indexes it for search.</p>
         <div class="review-toolbar">
-          <span id="review-count" class="review-count">0 flagged</span>
+          <span id="review-count" class="review-count">0 items</span>
         </div>
       </div>
       <p id="review-error" class="review-error" role="alert" hidden></p>
       <div id="review-list" class="review-list"></div>
       <p id="review-empty" class="review-empty" style="display:none;">
-        No flagged regions to review. All OCR text is confirmed or above the confidence threshold.
+        No OCR regions need review. All extracted text is confirmed or above the confidence threshold.
       </p>
     </div>
   `;
@@ -53,22 +53,27 @@ export function mountReview(container) {
       const docs = docsRes.documents || [];
       items = [];
       for (const doc of docs) {
-        const chunksRes = await getDocumentChunks(doc.id, { flagged: true });
+        const [chunksRes, pagesRes] = await Promise.all([
+          getDocumentChunks(doc.id, { flagged: true }),
+          getDocumentPages(doc.id),
+        ]);
         const chunks = chunksRes.chunks || [];
-        if (!chunks.length) continue;
-        let pages = pageCache.get(doc.id);
-        if (!pages) {
-          const pagesRes = await getDocumentPages(doc.id);
-          pages = pagesRes.pages || [];
-          pageCache.set(doc.id, pages);
-        }
+        const pages = pagesRes.pages || [];
+        pageCache.set(doc.id, pages);
+
         for (const chunk of chunks) {
           const pageNo = chunk.page_start || (chunk.locator && chunk.locator.page);
           const page = pages.find((p) => p.page_no === pageNo);
-          items.push({ doc, chunk, page });
+          items.push({ doc, chunk, page, kind: "chunk" });
+        }
+
+        for (const page of pages) {
+          if (page.ocr_error) {
+            items.push({ doc, page, kind: "pageError" });
+          }
         }
       }
-      countEl.textContent = `${items.length} flagged ${items.length === 1 ? "region" : "regions"}`;
+      countEl.textContent = `${items.length} item${items.length === 1 ? "" : "s"}`;
       render();
     } catch (err) {
       errorEl.textContent = `Could not load review queue: ${err.message}`;
@@ -86,7 +91,14 @@ export function mountReview(container) {
     for (const item of items) listEl.appendChild(buildCard(item));
   }
 
-  function buildCard({ doc, chunk, page }) {
+  function buildCard(item) {
+    if (item.kind === "pageError") {
+      return buildPageErrorCard(item);
+    }
+    return buildChunkCard(item);
+  }
+
+  function buildChunkCard({ doc, chunk, page }) {
     const card = document.createElement("article");
     card.className = "review-card";
     const conf = chunk.confidence == null ? "n/a" : Math.round(chunk.confidence * 100) + "%";
@@ -129,8 +141,8 @@ export function mountReview(container) {
       status.textContent = "Saving…";
       try {
         await correctChunk(doc.id, chunk.id, text);
-        items = items.filter((i) => i.chunk.id !== chunk.id);
-        countEl.textContent = `${items.length} flagged ${items.length === 1 ? "region" : "regions"}`;
+        items = items.filter((i) => i.kind === "chunk" && i.chunk.id !== chunk.id);
+        countEl.textContent = `${items.length} item${items.length === 1 ? "" : "s"}`;
         render();
         if (!items.length) emptyEl.style.display = "block";
       } catch (err) {
@@ -139,6 +151,26 @@ export function mountReview(container) {
       }
     });
 
+    return card;
+  }
+
+  function buildPageErrorCard({ doc, page }) {
+    const card = document.createElement("article");
+    card.className = "review-card review-card-page-error";
+    card.innerHTML = `
+      <div class="review-meta">
+        <div class="review-doc">${escapeHtml(doc.title)} <span class="review-kind">(${escapeHtml(doc.kind)})</span></div>
+        <div class="review-loc">Page ${escapeHtml(String(page.page_no))} &middot; OCR failed &middot; no text extracted</div>
+      </div>
+      <div class="review-body">
+        <div class="review-page-error">
+          <label class="review-crop-label">Page image</label>
+          <img class="review-page-img" src="${pageImageUrl(doc.id, page.page_no)}" alt="Page ${page.page_no}" />
+          <p class="review-page-error-msg">${escapeHtml(page.ocr_error || "OCR produced no usable text")}</p>
+        </div>
+        <a href="#/document/${doc.id}" class="btn btn-link review-open">Open in viewer</a>
+      </div>
+    `;
     return card;
   }
 

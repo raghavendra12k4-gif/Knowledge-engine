@@ -35,6 +35,7 @@ class PageArtifact:
     text_source: str = "native"
     needs_ocr: bool = False
     render_dpi: int = PDF_RENDER_DPI
+    ocr_error: str | None = None
 
 
 @dataclass
@@ -192,6 +193,7 @@ def extract_pdf(path: Path, *, document_id: int, progress_cb=None, ocr_service=N
     page_artifacts: list[PageArtifact] = []
     all_blocks: list[Block] = []
     scanned_pages: list[int] = []
+    scanned_page_ocr_failures: list[int] = []
     ocr_confidences: list[float] = []
     total_text_chars = 0
 
@@ -245,6 +247,7 @@ def extract_pdf(path: Path, *, document_id: int, progress_cb=None, ocr_service=N
                 # Scanned page: run OCR on the rendered page image.
                 ocr_lines: list = []
                 used_vision = False
+                ocr_error: str | None = None
                 if ocr_service is not None:
                     try:
                         decision = ocr_service.read(Path(image_path))
@@ -254,8 +257,13 @@ def extract_pdf(path: Path, *, document_id: int, progress_cb=None, ocr_service=N
                         artifact = page_artifacts[-1]
                         artifact.text = "\n".join(line.text for line in ocr_lines)
                         artifact.text_source = "vision" if used_vision else "ocr"
-                    except Exception:  # OCR unavailable -> leave page flagged for review
+                    except Exception as exc:  # OCR failed -> page flagged for review
                         logger.exception("OCR failed for scanned page %s of document %s", page_no, document_id)
+                        ocr_error = str(exc)
+                artifact = page_artifacts[-1]
+                artifact.ocr_error = ocr_error
+                if ocr_error or not ocr_lines:
+                    scanned_page_ocr_failures.append(page_no)
                 blocks = _ocr_lines_to_blocks(
                     ocr_lines,
                     document_id=document_id,
@@ -281,7 +289,12 @@ def extract_pdf(path: Path, *, document_id: int, progress_cb=None, ocr_service=N
     has_low_confidence = threshold is not None and any(
         c.confidence is not None and c.confidence < threshold for c in chunks
     )
-    status = "needs_review" if (not chunks and page_artifacts) or has_low_confidence else "ready"
+    has_ocr_failures = bool(scanned_page_ocr_failures)
+    status = "needs_review" if (
+        (not chunks and page_artifacts)
+        or has_low_confidence
+        or has_ocr_failures
+    ) else "ready"
     mean_conf = sum(ocr_confidences) / len(ocr_confidences) if ocr_confidences else None
     return ExtractionResult(
         chunks=chunks,
@@ -410,13 +423,15 @@ def extract_image(
     ocr_lines: list = []
     used_vision = False
     decision = None
+    ocr_error: str | None = None
     if ocr_service is not None:
         try:
             decision = ocr_service.read(image_path)
             ocr_lines = decision.result.lines
             used_vision = bool(decision.used_vision)
-        except Exception:  # OCR unavailable -> image stored, no searchable text yet
+        except Exception as exc:  # OCR failed -> image flagged for review
             logger.exception("OCR failed for image document %s", document_id)
+            ocr_error = str(exc)
 
     text = "\n".join(line.text for line in ocr_lines)
     if used_vision:
@@ -443,6 +458,7 @@ def extract_image(
             text_source=text_source,
             needs_ocr=ocr_service is not None,
             render_dpi=150,
+            ocr_error=ocr_error,
         )
     ]
     chunks = pack_blocks(blocks, document_id=document_id, kind="image") if blocks else []
@@ -452,7 +468,13 @@ def extract_image(
     has_low_confidence = threshold is not None and any(
         c.confidence is not None and c.confidence < threshold for c in chunks
     )
-    status = "needs_review" if has_low_confidence else "ready"
+    # An image document with no OCR capability, a failed OCR, or no usable OCR
+    # text cannot be considered fully extracted.
+    ocr_not_usable = ocr_service is None or ocr_error is not None or not ocr_lines
+    if ocr_not_usable or has_low_confidence:
+        status = "needs_review"
+    else:
+        status = "ready"
     return ExtractionResult(
         chunks=chunks,
         pages=pages,
