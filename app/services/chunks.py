@@ -34,8 +34,16 @@ def remove_page_images(document_id: int) -> None:
         pass
 
 
-def store_extraction(conn: sqlite3.Connection, *, document_id: int, title: str, result) -> None:
+def store_extraction(
+    conn: sqlite3.Connection,
+    *,
+    document_id: int,
+    title: str,
+    result,
+    confidence_threshold: float | None = None,
+) -> None:
     now = _now()
+    manual = _list_manual_corrections(conn, document_id)
     wipe_document_derived(conn, document_id)
     for page in result.pages:
         conn.execute(
@@ -58,11 +66,14 @@ def store_extraction(conn: sqlite3.Connection, *, document_id: int, title: str, 
         )
     for chunk in result.chunks:
         locator_json = dumps_locator(chunk.locator)
+        flagged = 0
+        if confidence_threshold is not None and chunk.confidence is not None:
+            flagged = 1 if chunk.confidence < confidence_threshold else 0
         cur = conn.execute(
             """INSERT INTO chunks
                (document_id, ordinal, text, heading_path, page_start, page_end, locator,
-                token_count, confidence, flagged, embed_model, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, NULL, ?)""",
+                token_count, confidence, flagged, text_source, embed_model, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)""",
             (
                 document_id,
                 chunk.ordinal,
@@ -72,6 +83,9 @@ def store_extraction(conn: sqlite3.Connection, *, document_id: int, title: str, 
                 chunk.page_end,
                 locator_json,
                 chunk.token_count,
+                chunk.confidence,
+                flagged,
+                chunk.text_source,
                 now,
             ),
         )
@@ -81,13 +95,42 @@ def store_extraction(conn: sqlite3.Connection, *, document_id: int, title: str, 
                VALUES (?, ?, ?, ?, ?)""",
             (chunk_id, document_id, title, chunk.heading_path or "", chunk.text),
         )
+        correction = manual.get((chunk.ordinal, locator_json))
+        if correction is not None:
+            conn.execute(
+                """UPDATE chunks
+                   SET text = ?, flagged = 0, text_source = 'manual'
+                   WHERE id = ?""",
+                (correction, chunk_id),
+            )
+            conn.execute(
+                "DELETE FROM chunks_fts WHERE chunk_id = ?",
+                (chunk_id,),
+            )
+            conn.execute(
+                """INSERT INTO chunks_fts (chunk_id, document_id, title, heading_path, text)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (chunk_id, document_id, title, chunk.heading_path or "", correction),
+            )
     conn.commit()
+
+
+def _list_manual_corrections(
+    conn: sqlite3.Connection, document_id: int
+) -> dict[tuple[int, str], str]:
+    rows = conn.execute(
+        """SELECT ordinal, locator, text FROM chunks
+           WHERE document_id = ? AND text_source = 'manual'""",
+        (document_id,),
+    ).fetchall()
+    return {(int(r["ordinal"]), str(r["locator"])): str(r["text"]) for r in rows}
 
 
 def list_chunks_for_document(conn: sqlite3.Connection, document_id: int) -> list[dict]:
     rows = conn.execute(
         """SELECT id, document_id, ordinal, text, heading_path, page_start, page_end,
-                  locator, token_count, confidence, flagged, embed_model, created_at
+                  locator, token_count, confidence, flagged, text_source,
+                  embed_model, created_at
            FROM chunks WHERE document_id = ? ORDER BY ordinal""",
         (document_id,),
     ).fetchall()
@@ -106,7 +149,8 @@ def list_chunks_for_document(conn: sqlite3.Connection, document_id: int) -> list
 def get_chunk(conn: sqlite3.Connection, document_id: int, chunk_id: int) -> dict | None:
     row = conn.execute(
         """SELECT id, document_id, ordinal, text, heading_path, page_start, page_end,
-                  locator, token_count, confidence, flagged, embed_model, created_at
+                  locator, token_count, confidence, flagged, text_source,
+                  embed_model, created_at
            FROM chunks WHERE document_id = ? AND id = ?""",
         (document_id, chunk_id),
     ).fetchone()
@@ -119,6 +163,39 @@ def get_chunk(conn: sqlite3.Connection, document_id: int, chunk_id: int) -> dict
     except Exception:
         pass
     return d
+
+
+def update_chunk_correction(
+    conn: sqlite3.Connection,
+    *,
+    document_id: int,
+    chunk_id: int,
+    text: str,
+) -> dict | None:
+    row = conn.execute(
+        """SELECT c.id, c.heading_path, d.title
+           FROM chunks c
+           JOIN documents d ON d.id = c.document_id
+           WHERE c.document_id = ? AND c.id = ?""",
+        (document_id, chunk_id),
+    ).fetchone()
+    if row is None:
+        return None
+
+    conn.execute(
+        """UPDATE chunks
+           SET text = ?, flagged = 0, text_source = 'manual'
+           WHERE document_id = ? AND id = ?""",
+        (text, document_id, chunk_id),
+    )
+    conn.execute("DELETE FROM chunks_fts WHERE chunk_id = ?", (chunk_id,))
+    conn.execute(
+        """INSERT INTO chunks_fts (chunk_id, document_id, title, heading_path, text)
+           VALUES (?, ?, ?, ?, ?)""",
+        (chunk_id, document_id, row["title"], row["heading_path"] or "", text),
+    )
+    conn.commit()
+    return get_chunk(conn, document_id, chunk_id)
 
 
 def list_pages_for_document(conn: sqlite3.Connection, document_id: int) -> list[dict]:

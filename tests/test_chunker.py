@@ -1,4 +1,9 @@
-from app.services.chunk import chunk_docx_paragraphs, chunk_text_document
+from app.core.tokenization import count_embedding_tokens
+from app.services.chunk import (
+    build_embedding_text,
+    chunk_docx_paragraphs,
+    chunk_text_document,
+)
 
 
 def test_chunker_respects_headings_and_paths():
@@ -18,6 +23,18 @@ Searching intro.
         for c in chunks
     )
     assert any(c.heading_path == "Chapter 2 > Sorting" for c in chunks)
+
+
+def test_chunker_builds_heading_prefixed_embedding_text():
+    text = "# Chapter 2\n\n## Sorting\n\nQuicksort details."
+    chunks = chunk_text_document(text, document_id=1, kind="text")
+    chunk = next(c for c in chunks if c.heading_path == "Chapter 2 > Sorting")
+
+    assert chunk.embedding_text == build_embedding_text(
+        chunk.text, "Chapter 2 > Sorting"
+    )
+    assert chunk.embedding_text.startswith("Chapter 2 > Sorting\n\n")
+    assert chunk.token_count == count_embedding_tokens(chunk.embedding_text)
 
 
 def test_chunker_never_splits_code_block():

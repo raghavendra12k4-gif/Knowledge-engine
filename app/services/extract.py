@@ -1,22 +1,25 @@
-﻿"""A2 extraction: PDF/native text blocks + page images, DOCX, text/markdown.
+"""A2 extraction: PDF/native text blocks + page images, DOCX, text/markdown.
 
 CPU/PyMuPDF work is synchronous; call via asyncio.to_thread from handlers.
 """
 
 from __future__ import annotations
 
+import logging
 import re
+import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
-import xml.etree.ElementTree as ET
 
 import pymupdf
 from docx import Document
 
 from app.core.config import settings
-from app.core.locators import build_pptx_locator
+from app.core.locators import build_image_locator, build_pdf_locator, build_pptx_locator
 from app.services.chunk import Block, Chunk, chunk_docx_paragraphs, chunk_text_document, pack_blocks
+
+logger = logging.getLogger(__name__)
 
 SCANNED_CHAR_THRESHOLD = 30
 PDF_RENDER_DPI = 150
@@ -41,6 +44,7 @@ class ExtractionResult:
     status: str = "ready"  # ready | needs_review
     error: str | None = None
     scanned_pages: list[int] = field(default_factory=list)
+    ocr_mean_confidence: float | None = None  # mean OCR confidence across OCR'd pages
 
 
 def _pdf_page_blocks(page: pymupdf.Page) -> list[Block]:
@@ -155,14 +159,40 @@ def _is_scanned_page(page: pymupdf.Page, text: str) -> bool:
     return len(images) > 0
 
 
-def extract_pdf(path: Path, *, document_id: int, progress_cb=None) -> ExtractionResult:
+def _ocr_lines_to_blocks(
+    lines, *, document_id: int, page_no: int, kind: str, text_source: str
+) -> list[Block]:
+    """Convert OCR lines into Block objects with page-level locators."""
+    blocks: list[Block] = []
+    for line in lines:
+        if kind == "pdf":
+            locator = build_pdf_locator(
+                document_id=document_id, page=page_no, bbox=line.bbox
+            )
+        else:  # image
+            locator = build_image_locator(document_id=document_id, bbox=line.bbox)
+        blocks.append(
+            Block(
+                text=line.text,
+                heading_path="",
+                locator=locator,
+                page_start=page_no,
+                page_end=page_no,
+                kind="paragraph",
+                confidence=line.confidence,
+                text_source=text_source,
+            )
+        )
+    return blocks
+
+
+def extract_pdf(path: Path, *, document_id: int, progress_cb=None, ocr_service=None) -> ExtractionResult:
     pages_dir = settings.pages_dir / str(document_id)
-    from app.services.chunks import remove_page_images
-    remove_page_images(document_id)
     pages_dir.mkdir(parents=True, exist_ok=True)
     page_artifacts: list[PageArtifact] = []
     all_blocks: list[Block] = []
     scanned_pages: list[int] = []
+    ocr_confidences: list[float] = []
     total_text_chars = 0
 
     with pymupdf.open(path) as doc:
@@ -211,6 +241,29 @@ def extract_pdf(path: Path, *, document_id: int, progress_cb=None) -> Extraction
                     b.page_start = page_no
                     b.page_end = page_no
                 all_blocks.extend(blocks)
+            else:
+                # Scanned page: run OCR on the rendered page image.
+                ocr_lines: list = []
+                used_vision = False
+                if ocr_service is not None:
+                    try:
+                        decision = ocr_service.read(Path(image_path))
+                        ocr_lines = decision.result.lines
+                        used_vision = bool(decision.used_vision)
+                        ocr_confidences.append(decision.result.mean_confidence)
+                        artifact = page_artifacts[-1]
+                        artifact.text = "\n".join(line.text for line in ocr_lines)
+                        artifact.text_source = "vision" if used_vision else "ocr"
+                    except Exception:  # OCR unavailable -> leave page flagged for review
+                        logger.exception("OCR failed for scanned page %s of document %s", page_no, document_id)
+                blocks = _ocr_lines_to_blocks(
+                    ocr_lines,
+                    document_id=document_id,
+                    page_no=page_no,
+                    kind="pdf",
+                    text_source="vision" if used_vision else "ocr",
+                )
+                all_blocks.extend(blocks)
 
             if progress_cb and ((i + 1) % batch == 0 or (i + 1) == page_count):
                 progress_cb(i + 1, page_count)
@@ -224,12 +277,18 @@ def extract_pdf(path: Path, *, document_id: int, progress_cb=None) -> Extraction
     # Pack PDF blocks. We keep chunk locators as pdf+page+bbox (merged in packer).
     from app.services.chunk import pack_blocks
     chunks = pack_blocks(all_blocks, document_id=document_id, kind="pdf")
-    status = "needs_review" if not chunks and page_artifacts else "ready"
+    threshold = getattr(ocr_service, "confidence_threshold", None)
+    has_low_confidence = threshold is not None and any(
+        c.confidence is not None and c.confidence < threshold for c in chunks
+    )
+    status = "needs_review" if (not chunks and page_artifacts) or has_low_confidence else "ready"
+    mean_conf = sum(ocr_confidences) / len(ocr_confidences) if ocr_confidences else None
     return ExtractionResult(
         chunks=chunks,
         pages=page_artifacts,
         status=status,
         scanned_pages=scanned_pages,
+        ocr_mean_confidence=mean_conf,
     )
 
 
@@ -330,16 +389,100 @@ def extract_pptx(path: Path, *, document_id: int) -> ExtractionResult:
     return ExtractionResult(chunks=chunks, status=status)
 
 
+def extract_image(
+    path: Path, *, document_id: int, ocr_service=None
+) -> ExtractionResult:
+    """OCR an image document and produce one page + chunks with image locators."""
+    image_path = Path(path)
+    try:
+        rel = image_path.relative_to(settings.data_dir)
+    except ValueError:
+        rel = image_path
+    image_path_rel = str(rel).replace("\\", "/")
+
+    # Real dimensions so the viewer can scale highlight boxes.
+    width = height = None
+    from PIL import Image  # pillow is a declared dependency
+
+    with Image.open(image_path) as im:
+        width, height = im.size
+
+    ocr_lines: list = []
+    used_vision = False
+    decision = None
+    if ocr_service is not None:
+        try:
+            decision = ocr_service.read(image_path)
+            ocr_lines = decision.result.lines
+            used_vision = bool(decision.used_vision)
+        except Exception:  # OCR unavailable -> image stored, no searchable text yet
+            logger.exception("OCR failed for image document %s", document_id)
+
+    text = "\n".join(line.text for line in ocr_lines)
+    if used_vision:
+        text_source = "vision"
+    elif ocr_lines:
+        text_source = "ocr"
+    else:
+        text_source = "native"
+
+    blocks = _ocr_lines_to_blocks(
+        ocr_lines,
+        document_id=document_id,
+        page_no=1,
+        kind="image",
+        text_source="vision" if used_vision else "ocr",
+    )
+    pages = [
+        PageArtifact(
+            page_no=1,
+            image_path=image_path_rel,
+            width=width,
+            height=height,
+            text=text,
+            text_source=text_source,
+            needs_ocr=ocr_service is not None,
+            render_dpi=150,
+        )
+    ]
+    chunks = pack_blocks(blocks, document_id=document_id, kind="image") if blocks else []
+    # An image document is ready once stored (original visible); OCR-derived
+    # chunks are additive.  Flagged low-confidence chunks surface in review.
+    threshold = getattr(ocr_service, "confidence_threshold", None)
+    has_low_confidence = threshold is not None and any(
+        c.confidence is not None and c.confidence < threshold for c in chunks
+    )
+    status = "needs_review" if has_low_confidence else "ready"
+    return ExtractionResult(
+        chunks=chunks,
+        pages=pages,
+        status=status,
+        ocr_mean_confidence=decision.result.mean_confidence if decision is not None else None,
+    )
+
+
 def extract_document(
-    path: Path, *, document_id: int, kind: str, progress_cb=None
+    path: Path,
+    *,
+    document_id: int,
+    kind: str,
+    progress_cb=None,
+    ocr_service=None,
 ) -> ExtractionResult:
     if kind == "pdf":
-        return extract_pdf(path, document_id=document_id, progress_cb=progress_cb)
+        return extract_pdf(
+            path,
+            document_id=document_id,
+            progress_cb=progress_cb,
+            ocr_service=ocr_service,
+        )
     if kind == "docx":
         return extract_docx(path, document_id=document_id)
     if kind == "pptx":
         return extract_pptx(path, document_id=document_id)
     if kind in {"text", "note", "report"}:
         return extract_text(path, document_id=document_id)
+    if kind == "image":
+        return extract_image(path, document_id=document_id, ocr_service=ocr_service)
     # image/html/web: ingested as today, no chunks in A2.
     return ExtractionResult(chunks=[], pages=[], status="ready")

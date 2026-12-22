@@ -11,6 +11,14 @@ class Settings(BaseSettings):
     data_dir: Path = ROOT / "data"
     db_filename: str = "engine.db"
     dev_origin: str = "http://localhost:5173"
+    embedding_model_name: str = "BAAI/bge-small-en-v1.5"
+
+    # OCR (Stage A3)
+    ocr_confidence_threshold: float = 0.60
+    ocr_language: str = "eng"
+    ocr_vision_enabled: bool = False
+    ocr_vision_model: str = "gemini-2.5-flash"
+    gemini_api_key: str | None = None
 
     @property
     def originals_dir(self) -> Path:
@@ -23,6 +31,10 @@ class Settings(BaseSettings):
     @property
     def pages_dir(self) -> Path:
         return self.data_dir / "pages"
+
+    @property
+    def ocr_cache_dir(self) -> Path:
+        return self.data_dir / "ocr_cache"
 
     @property
     def db_path(self) -> Path:

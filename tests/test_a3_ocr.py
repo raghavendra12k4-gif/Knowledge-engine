@@ -1,0 +1,149 @@
+import time
+from pathlib import Path
+
+from app.core.db import connect, run_migrations
+from app.providers.ocr.base import OCRLine, OCRProvider
+from app.providers.ocr.vision import _parse_vision_response
+from app.services.chunk import Chunk
+from app.services.chunks import (
+    get_chunk,
+    store_extraction,
+    update_chunk_correction,
+)
+from app.services.extract import ExtractionResult
+from app.services.ocr import OCRService
+
+
+class _FakeProvider(OCRProvider):
+    def __init__(self, name: str, lines: list[OCRLine]):
+        self._name = name
+        self.lines = lines
+        self.calls = 0
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    def read(self, image_path: Path, language: str | None = None) -> list[OCRLine]:
+        self.calls += 1
+        return self.lines
+
+
+def test_tiered_ocr_uses_vision_once_and_caches(tmp_path):
+    image = tmp_path / "page.png"
+    image.write_bytes(b"image")
+    local = _FakeProvider(
+        "tesseract",
+        [OCRLine(text="uncertain", bbox=[0, 0, 10, 10], confidence=0.2)],
+    )
+    vision = _FakeProvider(
+        "vision",
+        [OCRLine(text="handwriting", bbox=[0, 0, 10, 10], confidence=0.9)],
+    )
+    service = OCRService(
+        local,
+        vision,
+        cache_dir=tmp_path / "cache",
+        confidence_threshold=0.6,
+        language="eng",
+    )
+
+    first = service.read(image)
+    second = service.read(image)
+
+    assert first.result.provider == "vision"
+    assert second.from_cache
+    assert second.result.provider == "vision"
+    assert local.calls == 1
+    assert vision.calls == 1
+
+
+def test_vision_response_marks_unreadable_regions():
+    lines = _parse_vision_response(
+        '[{"text":"hello","bbox":[1,2,30,10],"confidence":0.8},'
+        '{"text":"[?]","bbox":[1,12,30,20],"confidence":0.0}]',
+        100,
+        100,
+    )
+    assert [line.text for line in lines] == ["hello", "[?]"]
+    assert [line.confidence for line in lines] == [0.8, 0.0]
+
+
+def test_manual_correction_survives_reprocessing(tmp_path):
+    conn = connect(tmp_path / "engine.db")
+    run_migrations(conn)
+    conn.execute(
+        """INSERT INTO documents
+           (kind, title, path, status, tags, created_at, updated_at)
+           VALUES ('image', 'scan.png', '/tmp/scan.png', 'ready', '[]', 'now', 'now')"""
+    )
+    document_id = conn.execute("SELECT id FROM documents").fetchone()["id"]
+    chunk = Chunk(
+        ordinal=1,
+        text="ocr text",
+        heading_path=None,
+        page_start=1,
+        page_end=1,
+        locator={"type": "image", "document_id": document_id, "bbox": [1, 2, 3, 4]},
+        token_count=2,
+        confidence=0.2,
+        text_source="ocr",
+    )
+    result = ExtractionResult(chunks=[chunk], pages=[], status="needs_review")
+    store_extraction(
+        conn,
+        document_id=document_id,
+        title="scan.png",
+        result=result,
+        confidence_threshold=0.6,
+    )
+    chunk_id = conn.execute("SELECT id FROM chunks").fetchone()["id"]
+
+    updated = update_chunk_correction(
+        conn,
+        document_id=document_id,
+        chunk_id=chunk_id,
+        text="manual correction",
+    )
+    assert updated["text_source"] == "manual"
+    assert updated["flagged"] == 0
+
+    store_extraction(
+        conn,
+        document_id=document_id,
+        title="scan.png",
+        result=result,
+        confidence_threshold=0.6,
+    )
+    restored_chunk_id = conn.execute("SELECT id FROM chunks").fetchone()["id"]
+    restored = get_chunk(conn, document_id, restored_chunk_id)
+    assert restored is not None
+    assert restored["text"] == "manual correction"
+    assert restored["text_source"] == "manual"
+    assert restored["flagged"] == 0
+    conn.close()
+
+
+def test_correction_api_marks_chunk_manual(client):
+    upload = client.post(
+        "/api/documents/upload",
+        files={"file": ("manual.md", b"original OCR text", "text/markdown")},
+    )
+    document_id = upload.json()["document"]["id"]
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        document = client.get(f"/api/documents/{document_id}").json()
+        if document["status"] == "ready":
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError("document did not become ready")
+
+    chunk_id = client.get(f"/api/documents/{document_id}/chunks").json()["chunks"][0]["id"]
+    response = client.patch(
+        f"/api/documents/{document_id}/chunks/{chunk_id}/correction",
+        json={"text": "manual correction"},
+    )
+    assert response.status_code == 200
+    assert response.json()["text_source"] == "manual"
+    assert response.json()["flagged"] is False

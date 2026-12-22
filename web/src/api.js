@@ -27,8 +27,23 @@ export const listDocuments = (params = {}) => {
 };
 
 export const getDocument = (id) => getJSON(`${BASE}/documents/${id}`);
-export const getDocumentChunks = (id) => getJSON(`${BASE}/documents/${id}/chunks`);
+export const getDocumentChunks = (id, params = {}) => {
+  const qs = new URLSearchParams(params).toString();
+  return getJSON(`${BASE}/documents/${id}/chunks${qs ? `?${qs}` : ""}`);
+};
 export const getDocumentPages = (id) => getJSON(`${BASE}/documents/${id}/pages`);
+export const correctChunk = (docId, chunkId, text) =>
+  fetch(`${BASE}/documents/${docId}/chunks/${chunkId}/correction`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text }),
+  }).then(async (res) => {
+    if (!res.ok) {
+      const detail = (await res.json().catch(() => ({}))).detail || res.statusText;
+      throw new Error(detail);
+    }
+    return res.json();
+  });
 export const pageImageUrl = (docId, pageNo) =>
   `${BASE}/documents/${docId}/pages/${pageNo}/image`;
 

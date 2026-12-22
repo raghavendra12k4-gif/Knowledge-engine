@@ -3,6 +3,7 @@ import "./style.css";
 import { health } from "./api.js";
 import { mountLibrary } from "./screens/library.js";
 import { mountViewer } from "./screens/viewer.js";
+import { mountReview } from "./screens/review.js";
 
 const app = document.getElementById("app");
 let currentMount = null;
@@ -14,6 +15,7 @@ function renderHome() {
       <p id="server-status" class="status">Checking server…</p>
       <nav class="home-nav">
         <a href="#/library" class="btn btn-primary">Go to Library</a>
+        <a href="#/review" class="btn btn-link">Review flagged OCR</a>
       </nav>
     </div>
   `;
@@ -46,6 +48,8 @@ function navigate(path) {
   const docMatch = (path || "").match(/^#\/document\/(\d+)$/);
   if (path === "#/library") {
     currentMount = mountLibrary(app);
+  } else if (path === "#/review") {
+    currentMount = mountReview(app);
   } else if (docMatch) {
     currentMount = mountViewer(app, Number(docMatch[1]));
   } else {

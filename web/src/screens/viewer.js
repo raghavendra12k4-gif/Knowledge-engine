@@ -1,4 +1,5 @@
 ﻿import {
+  correctChunk,
   getDocument,
   getDocumentChunks,
   getDocumentPages,
@@ -56,6 +57,31 @@ export function mountViewer(container, docId) {
     hl.style.width = `${Math.max(2, (x1 - x0) * scaleX)}px`;
     hl.style.height = `${Math.max(2, (y1 - y0) * scaleY)}px`;
     pageWrap.appendChild(hl);
+  }
+
+  function drawOriginalCrop(canvas, page, bbox) {
+    if (!bbox || bbox.length !== 4 || !page) return;
+    const [x0, y0, x1, y1] = bbox.map(Number);
+    const cropWidth = Math.max(1, x1 - x0);
+    const cropHeight = Math.max(1, y1 - y0);
+    canvas.width = cropWidth;
+    canvas.height = cropHeight;
+    const img = new Image();
+    img.onload = () => {
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(
+        img,
+        x0,
+        y0,
+        cropWidth,
+        cropHeight,
+        0,
+        0,
+        cropWidth,
+        cropHeight,
+      );
+    };
+    img.src = pageImageUrl(docId, page.page_no);
   }
 
   function clearHighlights() {
@@ -126,13 +152,12 @@ export function mountViewer(container, docId) {
     if (!chunks.length) {
       const msg = document.createElement("p");
       msg.className = "viewer-empty";
-      msg.textContent = "No chunks yet (HTML/images are indexed without chunks in A2).";
+      msg.textContent = "No searchable chunks yet.";
       chunksEl.appendChild(msg);
       return;
     }
     for (const chunk of chunks) {
-      const card = document.createElement("button");
-      card.type = "button";
+      const card = document.createElement("article");
       card.className = "chunk-card";
       card.dataset.chunkId = String(chunk.id);
       const loc = chunk.locator || {};
@@ -150,11 +175,67 @@ export function mountViewer(container, docId) {
         <div class="chunk-meta">
           <span>#${chunk.ordinal}</span>
           <span>${escapeHtml(where)}</span>
+          ${chunk.flagged ? '<span class="chunk-warning">Needs review</span>' : ""}
+          ${chunk.text_source === "manual" ? '<span class="chunk-manual">Manual correction</span>' : ""}
           ${chunk.heading_path ? `<span class="chunk-path">${escapeHtml(chunk.heading_path)}</span>` : ""}
         </div>
         <pre class="chunk-text">${escapeHtml(chunk.text)}</pre>
       `;
-      card.addEventListener("click", () => selectChunk(chunk, pages));
+      card.addEventListener("click", (event) => {
+        if (!event.target.closest("textarea,button")) selectChunk(chunk, pages);
+      });
+
+      if (chunk.flagged) {
+        const review = document.createElement("div");
+        review.className = "chunk-review";
+        const pageNo = chunk.page_start || chunk.locator?.page;
+        const page = pages.find((p) => p.page_no === pageNo);
+        const bbox = chunk.locator?.bbox;
+        const crop = document.createElement("canvas");
+        crop.className = "chunk-crop";
+        crop.setAttribute("aria-label", "Original image region");
+        if (page && bbox) drawOriginalCrop(crop, page, bbox);
+
+        const editor = document.createElement("div");
+        editor.className = "chunk-editor";
+        const label = document.createElement("label");
+        label.textContent = "Correct OCR text";
+        const textarea = document.createElement("textarea");
+        textarea.value = chunk.text;
+        textarea.rows = 4;
+        const save = document.createElement("button");
+        save.type = "button";
+        save.className = "btn";
+        save.textContent = "Save correction";
+        const status = document.createElement("p");
+        status.className = "chunk-save-status";
+        status.setAttribute("role", "status");
+
+        save.addEventListener("click", async () => {
+          const text = textarea.value.trim();
+          if (!text) {
+            status.textContent = "Correction must not be blank.";
+            return;
+          }
+          save.disabled = true;
+          status.textContent = "Saving…";
+          try {
+            await correctChunk(docId, chunk.id, text);
+            chunk.text = text;
+            chunk.flagged = false;
+            chunk.text_source = "manual";
+            renderChunks(chunks, pages);
+          } catch (err) {
+            status.textContent = `Could not save: ${err.message}`;
+            save.disabled = false;
+          }
+        });
+
+        label.appendChild(textarea);
+        editor.append(label, save, status);
+        review.append(crop, editor);
+        card.appendChild(review);
+      }
       chunksEl.appendChild(card);
     }
   }

@@ -1,8 +1,8 @@
-﻿import json
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
 
 from app.core.config import settings
 from app.core.db import get_db
@@ -11,14 +11,25 @@ from app.services.chunks import (
     get_page,
     list_chunks_for_document,
     list_pages_for_document,
+    update_chunk_correction,
 )
 
 router = APIRouter(tags=["chunks"])
 
 
+class ChunkCorrection(BaseModel):
+    text: str = Field(min_length=1)
+
+
 @router.get("/documents/{document_id}/chunks")
-def list_chunks(document_id: int, conn=Depends(get_db)):
+def list_chunks(
+    document_id: int,
+    flagged: bool | None = None,
+    conn=Depends(get_db),
+):
     rows = list_chunks_for_document(conn, document_id)
+    if flagged is not None:
+        rows = [r for r in rows if bool(r["flagged"]) == flagged]
     return {
         "chunks": [
             {
@@ -32,6 +43,7 @@ def list_chunks(document_id: int, conn=Depends(get_db)):
                 "token_count": r["token_count"],
                 "confidence": r["confidence"],
                 "flagged": bool(r["flagged"]),
+                "text_source": r["text_source"],
             }
             for r in rows
         ]
@@ -54,6 +66,37 @@ def get_chunk_route(document_id: int, chunk_id: int, conn=Depends(get_db)):
         "token_count": row["token_count"],
         "confidence": row["confidence"],
         "flagged": bool(row["flagged"]),
+        "text_source": row["text_source"],
+    }
+
+
+@router.patch("/documents/{document_id}/chunks/{chunk_id}/correction")
+@router.patch("/documents/{document_id}/chunks/{chunk_id}")
+def correct_chunk(
+    document_id: int,
+    chunk_id: int,
+    correction: ChunkCorrection,
+    conn=Depends(get_db),
+):
+    text = correction.text.strip()
+    if not text:
+        raise HTTPException(status_code=422, detail="correction text must not be blank")
+    row = update_chunk_correction(
+        conn,
+        document_id=document_id,
+        chunk_id=chunk_id,
+        text=text,
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="chunk not found")
+    return {
+        "id": row["id"],
+        "document_id": row["document_id"],
+        "ordinal": row["ordinal"],
+        "text": row["text"],
+        "confidence": row["confidence"],
+        "flagged": bool(row["flagged"]),
+        "text_source": row["text_source"],
     }
 
 

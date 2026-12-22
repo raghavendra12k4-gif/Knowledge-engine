@@ -14,7 +14,7 @@ from app.core.config import settings
 from app.core.db import connect
 from app.core.jobs import create_job, update_progress
 from app.core.progress import broadcaster
-from app.services.chunks import store_extraction, wipe_document_derived
+from app.services.chunks import store_extraction
 from app.services.documents import (
     DuplicateDocumentError,
     create_document,
@@ -210,7 +210,7 @@ def ingest_file(
     return {"document": doc, "job_id": job_id}
 
 
-def _run_extraction(document_id: int, title: str, original_path: Path, kind: str, progress_queue):
+def _run_extraction(document_id: int, title: str, original_path: Path, kind: str, progress_queue, ocr_service=None):
     def progress_cb(done: int, total: int) -> None:
         try:
             progress_queue.put_nowait((done, total))
@@ -218,12 +218,18 @@ def _run_extraction(document_id: int, title: str, original_path: Path, kind: str
             pass
 
     result = extract_document(
-        original_path, document_id=document_id, kind=kind, progress_cb=progress_cb
+        original_path, document_id=document_id, kind=kind, progress_cb=progress_cb, ocr_service=ocr_service
     )
     conn = connect()
     try:
         # Remove page images for the new extraction only after we have new pages.
-        store_extraction(conn, document_id=document_id, title=title, result=result)
+        store_extraction(
+            conn,
+            document_id=document_id,
+            title=title,
+            result=result,
+            confidence_threshold=settings.ocr_confidence_threshold,
+        )
     finally:
         conn.close()
     return result
@@ -264,6 +270,35 @@ async def handle_ingest_job(payload: dict) -> dict:
         # Preserve previous derived state until the replacement is fully committed.
         # If extraction fails, the previous chunks/pages stay intact.
         progress_queue: asyncio.Queue = asyncio.Queue()
+
+        # Build the OCR service (Stage A3).  Imports are lazy here to avoid a
+        # circular import (ingest -> extract -> ocr -> ingest).
+        from app.providers.ocr.tesseract import TesseractOCRProvider
+        from app.services.ocr import OCRService
+
+        vision_provider = None
+        if settings.ocr_vision_enabled:
+            try:
+                from app.providers.ocr.vision import GeminiVisionOCRProvider
+
+                vision_provider = GeminiVisionOCRProvider(
+                    settings.gemini_api_key or "",
+                    model=settings.ocr_vision_model,
+                )
+            except RuntimeError:
+                logger.warning(
+                    "Vision OCR is enabled but Gemini is not configured; using local OCR",
+                    exc_info=True,
+                )
+
+        ocr_service = OCRService(
+            local_provider=TesseractOCRProvider(invert=True),
+            vision_provider=vision_provider,
+            cache_dir=settings.ocr_cache_dir,
+            confidence_threshold=settings.ocr_confidence_threshold,
+            language=doc["language"] or settings.ocr_language,
+        )
+
         task = asyncio.create_task(
             asyncio.to_thread(
                 _run_extraction,
@@ -272,6 +307,7 @@ async def handle_ingest_job(payload: dict) -> dict:
                 original_path,
                 detected,
                 progress_queue,
+                ocr_service,
             )
         )
         while not task.done():
@@ -297,6 +333,10 @@ async def handle_ingest_job(payload: dict) -> dict:
         if job_id is not None:
             update_progress(conn, job_id, 100.0)
         set_status(conn, document_id, final_status)
+        if result.ocr_mean_confidence is not None:
+            from app.services.documents import update_document
+
+            update_document(conn, document_id, ocr_quality=result.ocr_mean_confidence)
         await broadcaster.publish(
             job_id if job_id is not None else document_id,
             {

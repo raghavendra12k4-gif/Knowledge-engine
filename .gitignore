@@ -27,3 +27,13 @@ KNOWLEDGE_ENGINE_BUILD_SPEC.md
 
 # IDE
 .vscode/
+# Local test artifacts
+tmp_testdb*/
+_ct.py
+_tc.py
+
+# SQLite runtime files
+data/*.db
+data/*.db-shm
+data/*.db-wal
+

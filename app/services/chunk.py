@@ -11,17 +11,18 @@ Rules:
 
 from __future__ import annotations
 
-import math
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
 from app.core.locators import (
     build_docx_locator,
+    build_image_locator,
     build_note_locator,
     build_pdf_locator,
     build_pptx_locator,
 )
+from app.core.tokenization import count_embedding_tokens
 
 TARGET_TOKENS = 320
 MAX_TOKENS = 420
@@ -43,6 +44,8 @@ class Block:
     page_start: int | None = None
     page_end: int | None = None
     kind: str = "paragraph"  # paragraph|code|table|heading
+    confidence: float | None = None  # OCR line confidence; None = not OCR-derived
+    text_source: str = "native"
 
 
 @dataclass
@@ -54,17 +57,24 @@ class Chunk:
     page_end: int | None
     locator: dict
     token_count: int
+    confidence: float | None = None
+    text_source: str = "native"
+
+    @property
+    def embedding_text(self) -> str:
+        return build_embedding_text(self.text, self.heading_path)
 
 
 def estimate_tokens(text: str) -> int:
+    return count_embedding_tokens(text)
+
+
+def build_embedding_text(text: str, heading_path: str | None) -> str:
     text = (text or "").strip()
-    if not text:
-        return 0
-    # Simple approximation (A2 decision): word-ish + punctuation density.
-    # Recomputed/replaced by embedding tokenizer in A4.
-    words = len(re.findall(r"\S+", text))
-    chars = len(text)
-    return max(1, int(math.ceil(max(words * 1.3, chars / 4.2))))
+    path = (heading_path or "").strip()
+    if not path:
+        return text
+    return f"{path}\n\n{text}" if text else path
 
 
 def _pdf_bbox_to_pixels(bbox: list[float], width: int, height: int) -> list[float] | None:
@@ -304,6 +314,15 @@ def pack_blocks(blocks: list[Block], *, document_id: int, kind: str) -> list[Chu
         pages = [p for b in blocks_for_chunk for p in (b.page_start, b.page_end) if p is not None]
         boxes = [b.locator.get("bbox") for b in blocks_for_chunk if isinstance(b.locator, dict)]
         heading_path = blocks_for_chunk[0].heading_path or None
+        embedding_text = build_embedding_text(text, heading_path)
+        confs = [b.confidence for b in blocks_for_chunk if b.confidence is not None]
+        chunk_confidence = (sum(confs) / len(confs)) if confs else None
+        sources = {b.text_source for b in blocks_for_chunk}
+        text_source = (
+            "vision" if "vision" in sources
+            else "ocr" if "ocr" in sources
+            else "native"
+        )
         if kind == "pdf":
             page = min(pages) if pages else int(blocks_for_chunk[0].locator.get("page", 1))
             locator = build_pdf_locator(
@@ -335,6 +354,12 @@ def pack_blocks(blocks: list[Block], *, document_id: int, kind: str) -> list[Chu
                 slide_start=min(sstarts) if sstarts else 1,
                 slide_end=max(sends) if sends else 1,
             )
+        elif kind == "image":
+            boxes = [b.locator.get("bbox") for b in blocks_for_chunk if isinstance(b.locator, dict)]
+            locator = build_image_locator(
+                document_id=document_id,
+                bbox=_merge_bbox([b for b in boxes if isinstance(b, list)]),
+            )
         else:
             lstarts = [
                 int(b.locator["line_start"]) for b in blocks_for_chunk if b.locator.get("type") == "note"
@@ -354,7 +379,9 @@ def pack_blocks(blocks: list[Block], *, document_id: int, kind: str) -> list[Chu
             page_start=min(pages) if pages else None,
             page_end=max(pages) if pages else None,
             locator=locator,
-            token_count=estimate_tokens(text),
+            token_count=count_embedding_tokens(embedding_text),
+            confidence=chunk_confidence,
+            text_source=text_source,
         )
 
     current: list[Block] = []
@@ -463,7 +490,9 @@ def pack_blocks(blocks: list[Block], *, document_id: int, kind: str) -> list[Chu
                     page_start=chunk.page_start,
                     page_end=chunk.page_end,
                     locator=chunk.locator,
-                    token_count=estimate_tokens(part),
+                    token_count=count_embedding_tokens(
+                        build_embedding_text(part, chunk.heading_path)
+                    ),
                 ))
         else:
             final.append(Chunk(**{**chunk.__dict__, "ordinal": 0}))

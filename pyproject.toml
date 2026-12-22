@@ -16,7 +16,11 @@ dependencies = [
     "pymupdf",
     "python-docx",
     "pillow",
+    "opencv-python-headless",
+    "numpy",
+    "pytesseract",
     "sse-starlette",
+    "transformers",
 ]
 
 [project.optional-dependencies]

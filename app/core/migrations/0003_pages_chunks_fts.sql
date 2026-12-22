@@ -1,9 +1,8 @@
-﻿-- A2: pages, chunks, and keyword search for extracted content.
+-- A2: pages, chunks, and keyword search for extracted content.
 -- chunks_fts is managed explicitly in the same transactions as chunks (no triggers),
 -- because chunk rows include document title context and FTS rows must be removed
 -- reliably on reprocess/delete.
 
-ALTER TABLE documents ADD COLUMN ocr_quality REAL;
 
 CREATE TABLE IF NOT EXISTS pages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
