@@ -264,6 +264,7 @@ def extract_pdf(path: Path, *, document_id: int, progress_cb=None, ocr_service=N
                 artifact.ocr_error = ocr_error
                 if ocr_error or not ocr_lines:
                     scanned_page_ocr_failures.append(page_no)
+                    artifact.ocr_review_reason = ocr_error or "OCR produced no usable text"
                 blocks = _ocr_lines_to_blocks(
                     ocr_lines,
                     document_id=document_id,
@@ -459,6 +460,11 @@ def extract_image(
             needs_ocr=ocr_service is not None,
             render_dpi=150,
             ocr_error=ocr_error,
+            ocr_review_reason=(
+                ocr_error
+                or ("OCR produced no usable text" if not ocr_lines else None)
+                or ("OCR not configured" if ocr_service is None else None)
+            ),
         )
     ]
     chunks = pack_blocks(blocks, document_id=document_id, kind="image") if blocks else []

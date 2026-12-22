@@ -67,11 +67,11 @@ export function mountReview(container) {
           items.push({ doc, chunk, page, kind: "chunk" });
         }
 
-        for (const page of pages) {
-          if (page.ocr_error) {
-            items.push({ doc, page, kind: "pageError" });
-          }
-        }
+         for (const page of pages) {
+           if (page.ocr_error || page.ocr_review_reason || !page.text) {
+             items.push({ doc, page, kind: "pageError" });
+           }
+         }
       }
       countEl.textContent = `${items.length} item${items.length === 1 ? "" : "s"}`;
       render();
