@@ -8,13 +8,19 @@ from app.core.config import settings
 from app.core.db import connect, init_db
 from app.core.jobs import requeue_stale_jobs, run_worker
 from app.core.watchdog import start_watchdog
-from app.routers import chunks, documents, health, jobs
+from app.routers import chunks, documents, health, jobs, search
+from app.services.indexing import handle_embedding_rebuild
 from app.services.ingest import handle_ingest_job
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    for d in (settings.originals_dir, settings.inbox_dir, settings.pages_dir):
+    for d in (
+        settings.originals_dir,
+        settings.inbox_dir,
+        settings.pages_dir,
+        settings.vector_dir,
+    ):
         d.mkdir(parents=True, exist_ok=True)
 
     init_db()
@@ -25,7 +31,7 @@ async def lifespan(app: FastAPI):
     finally:
         conn.close()
 
-    handlers = {"ingest": handle_ingest_job}
+    handlers = {"ingest": handle_ingest_job, "embed_rebuild": handle_embedding_rebuild}
     worker_task = asyncio.create_task(run_worker(handlers))
     watcher = start_watchdog()
     app.state.worker_task = worker_task
@@ -53,11 +59,12 @@ def create_app() -> FastAPI:
         allow_origins=[settings.dev_origin],
         allow_methods=["*"],
         allow_headers=["*"],
-    )
+)
     app.include_router(health.router, prefix="/api")
     app.include_router(documents.router, prefix="/api")
     app.include_router(chunks.router, prefix="/api")
     app.include_router(jobs.router, prefix="/api")
+    app.include_router(search.router, prefix="/api")
     return app
 
 

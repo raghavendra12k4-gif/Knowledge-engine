@@ -12,7 +12,7 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
-_VALID_JOB_TYPES = {"ingest"}
+_VALID_JOB_TYPES = {"ingest", "embed_rebuild"}
 
 
 def create_job(conn: sqlite3.Connection, *, type: str, payload: dict) -> int:

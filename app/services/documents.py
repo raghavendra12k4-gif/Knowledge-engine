@@ -158,6 +158,14 @@ def delete_document(conn, doc_id) -> bool:
     doc = get_document(conn, doc_id)
     if doc is None:
         return False
+    try:
+        from app.services.indexing import delete_document_vectors
+
+        delete_document_vectors(doc_id)
+    except Exception:
+        logger.warning(
+            "Could not remove embeddings for document %s", doc_id, exc_info=True
+        )
     # Remove derived A2 data explicitly (FTS rows are not always FK-cascaded).
     try:
         conn.execute("DELETE FROM chunks_fts WHERE document_id = ?", (doc_id,))

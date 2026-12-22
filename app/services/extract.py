@@ -36,6 +36,7 @@ class PageArtifact:
     needs_ocr: bool = False
     render_dpi: int = PDF_RENDER_DPI
     ocr_error: str | None = None
+    ocr_review_reason: str | None = None
 
 
 @dataclass
@@ -97,9 +98,6 @@ def _pdf_heading_path(page: pymupdf.Page, block: dict, lines: list[dict]) -> str
     except Exception:
         toc = []
     page_no = page.number + 1
-    bbox = block.get("bbox") or [0, 0, 0, 0]
-    top = float(bbox[1])
-
     candidates = [item for item in toc if len(item) >= 3 and int(item[2]) == page_no]
     if candidates:
         # Prefer entries whose title text actually appears in this block's text.
@@ -141,7 +139,11 @@ def _pdf_heading_path(page: pymupdf.Page, block: dict, lines: list[dict]) -> str
     except Exception:
         page_spans = []
     page_sizes = [float(s.get("size", 0)) for s in page_spans if s.get("size")]
-    median = sorted(page_sizes)[len(page_sizes) // 2] if page_sizes else (sorted(sizes)[len(sizes) // 2])
+    median = (
+        sorted(page_sizes)[len(page_sizes) // 2]
+        if page_sizes
+        else (sorted(sizes)[len(sizes) // 2])
+    )
     flags = [int(s.get("flags", 0)) for s in spans]
     boldish = any(f & 16 for f in flags)
     if boldish or max_size >= median + 1.0:
@@ -187,7 +189,13 @@ def _ocr_lines_to_blocks(
     return blocks
 
 
-def extract_pdf(path: Path, *, document_id: int, progress_cb=None, ocr_service=None) -> ExtractionResult:
+def extract_pdf(
+    path: Path,
+    *,
+    document_id: int,
+    progress_cb=None,
+    ocr_service=None,
+) -> ExtractionResult:
     pages_dir = settings.pages_dir / str(document_id)
     pages_dir.mkdir(parents=True, exist_ok=True)
     page_artifacts: list[PageArtifact] = []
@@ -258,7 +266,9 @@ def extract_pdf(path: Path, *, document_id: int, progress_cb=None, ocr_service=N
                         artifact.text = "\n".join(line.text for line in ocr_lines)
                         artifact.text_source = "vision" if used_vision else "ocr"
                     except Exception as exc:  # OCR failed -> page flagged for review
-                        logger.exception("OCR failed for scanned page %s of document %s", page_no, document_id)
+                        logger.exception(
+                            "OCR failed for scanned page %s of document %s", page_no, document_id
+                        )
                         ocr_error = str(exc)
                 artifact = page_artifacts[-1]
                 artifact.ocr_error = ocr_error

@@ -23,6 +23,8 @@ dependencies = [
     "pytesseract",
     "sse-starlette",
     "transformers",
+    "sentence-transformers",
+    "chromadb",
 ]
 
 [project.optional-dependencies]

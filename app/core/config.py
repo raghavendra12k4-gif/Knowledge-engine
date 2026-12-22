@@ -12,6 +12,9 @@ class Settings(BaseSettings):
     db_filename: str = "engine.db"
     dev_origin: str = "http://localhost:5173"
     embedding_model_name: str = "BAAI/bge-small-en-v1.5"
+    embedding_batch_size: int = 32
+    embedding_device: str | None = None
+    vector_collection: str = "chunks"
 
     # OCR (Stage A3)
     ocr_confidence_threshold: float = 0.60
@@ -35,6 +38,10 @@ class Settings(BaseSettings):
     @property
     def ocr_cache_dir(self) -> Path:
         return self.data_dir / "ocr_cache"
+
+    @property
+    def vector_dir(self) -> Path:
+        return self.data_dir / "vectors"
 
     @property
     def db_path(self) -> Path:

@@ -1,0 +1,162 @@
+.search-page {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 24px;
+}
+
+.search-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.search-subtitle {
+  margin-top: 4px;
+}
+
+.search-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 180px 140px 140px 170px auto;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.search-form input,
+.search-form select {
+  font: inherit;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text-h);
+}
+
+.search-q {
+  min-width: 0;
+}
+
+.search-status {
+  min-height: 1.4em;
+  margin: 4px 0 12px;
+  color: var(--text);
+}
+
+.search-empty {
+  padding: 24px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  text-align: center;
+}
+
+.search-meta {
+  margin: 8px 0 12px;
+  font-size: 14px;
+}
+
+.search-results {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.search-result {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px 14px;
+  background: var(--bg);
+}
+
+.search-result-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.search-rank {
+  font-family: var(--mono);
+  font-size: 13px;
+  color: var(--accent);
+}
+
+.search-title {
+  font-weight: 600;
+  color: var(--text-h);
+  text-decoration: none;
+}
+
+.search-title:hover {
+  text-decoration: underline;
+}
+
+.search-labels {
+  font-size: 13px;
+  color: var(--text);
+}
+
+.search-snippet {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--code-bg);
+  color: var(--text-h);
+  font-size: 15px;
+  line-height: 145%;
+}
+
+.search-snippet mark {
+  background: rgba(255, 214, 102, 0.55);
+  color: inherit;
+}
+
+.search-meta-lines {
+  font-size: 13px;
+  color: var(--text);
+}
+
+.search-warning {
+  display: inline-block;
+  margin-top: 6px;
+  font-size: 13px;
+  color: #8a5b00;
+}
+
+.search-terms {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  font-size: 13px;
+}
+
+.term-chip {
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.search-breakdown {
+  margin-top: 8px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text);
+}
+
+.search-result-footer {
+  margin-top: 10px;
+}
+
+@media (max-width: 900px) {
+  .search-form {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .search-q {
+    grid-column: 1 / -1;
+  }
+}

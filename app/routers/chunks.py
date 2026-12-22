@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -13,8 +14,10 @@ from app.services.chunks import (
     list_pages_for_document,
     update_chunk_correction,
 )
+from app.services.indexing import index_chunk_ids
 
 router = APIRouter(tags=["chunks"])
+logger = logging.getLogger(__name__)
 
 
 class ChunkCorrection(BaseModel):
@@ -89,6 +92,14 @@ def correct_chunk(
     )
     if row is None:
         raise HTTPException(status_code=404, detail="chunk not found")
+    try:
+        index_chunk_ids(conn, [chunk_id])
+    except Exception:
+        logger.warning(
+            "Could not re-embed corrected chunk %s; run a rebuild",
+            chunk_id,
+            exc_info=True,
+        )
     return {
         "id": row["id"],
         "document_id": row["document_id"],
@@ -126,7 +137,7 @@ def list_pages(document_id: int, conn=Depends(get_db)):
 def get_page_route(document_id: int, page_no: int, conn=Depends(get_db)):
     row = get_page(conn, document_id, page_no)
     if row is None:
-        raise HTTPException(status_code=404, detail="page not found")
+        raise HTTPException(status_code=404, detail="chunk not found")
     return {
         "id": row["id"],
         "page_no": row["page_no"],

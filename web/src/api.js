@@ -21,6 +21,14 @@ async function postJSON(path, body) {
 
 export const health = () => getJSON(`${BASE}/health`);
 
+export const searchDocuments = (params = {}) => {
+  const qs = new URLSearchParams(params).toString();
+  return getJSON(`${BASE}/search${qs ? `?${qs}` : ""}`);
+};
+
+export const rebuildEmbeddings = (full = false) =>
+  postJSON(`${BASE}/embeddings/rebuild`, { full });
+
 export const listDocuments = (params = {}) => {
   const qs = new URLSearchParams(params).toString();
   return getJSON(`${BASE}/documents${qs ? `?${qs}` : ""}`);

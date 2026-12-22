@@ -307,7 +307,11 @@ def pack_blocks(blocks: list[Block], *, document_id: int, kind: str) -> list[Chu
     def build_chunk(blocks_for_chunk: list[Block]) -> Chunk | None:
         if not blocks_for_chunk:
             return None
-        text_parts = [b.text for b in blocks_for_chunk if b.kind != "heading" or len(blocks_for_chunk) == 1]
+        text_parts = [
+            b.text
+            for b in blocks_for_chunk
+            if b.kind != "heading" or len(blocks_for_chunk) == 1
+        ]
         text = _join_text(text_parts)
         if not text:
             return None
@@ -332,10 +336,14 @@ def pack_blocks(blocks: list[Block], *, document_id: int, kind: str) -> list[Chu
             )
         elif kind == "docx":
             pstarts = [
-                int(b.locator["paragraph_start"]) for b in blocks_for_chunk if b.locator.get("type") == "docx"
+                int(b.locator["paragraph_start"])
+                for b in blocks_for_chunk
+                if b.locator.get("type") == "docx"
             ]
             pends = [
-                int(b.locator["paragraph_end"]) for b in blocks_for_chunk if b.locator.get("type") == "docx"
+                int(b.locator["paragraph_end"])
+                for b in blocks_for_chunk
+                if b.locator.get("type") == "docx"
             ]
             locator = build_docx_locator(
                 document_id=document_id,
@@ -344,10 +352,14 @@ def pack_blocks(blocks: list[Block], *, document_id: int, kind: str) -> list[Chu
             )
         elif kind == "pptx":
             sstarts = [
-                int(b.locator["slide_start"]) for b in blocks_for_chunk if b.locator.get("type") == "pptx"
+                int(b.locator["slide_start"])
+                for b in blocks_for_chunk
+                if b.locator.get("type") == "pptx"
             ]
             sends = [
-                int(b.locator["slide_end"]) for b in blocks_for_chunk if b.locator.get("type") == "pptx"
+                int(b.locator["slide_end"])
+                for b in blocks_for_chunk
+                if b.locator.get("type") == "pptx"
             ]
             locator = build_pptx_locator(
                 document_id=document_id,
@@ -362,10 +374,14 @@ def pack_blocks(blocks: list[Block], *, document_id: int, kind: str) -> list[Chu
             )
         else:
             lstarts = [
-                int(b.locator["line_start"]) for b in blocks_for_chunk if b.locator.get("type") == "note"
+                int(b.locator["line_start"])
+                for b in blocks_for_chunk
+                if b.locator.get("type") == "note"
             ]
             lends = [
-                int(b.locator["line_end"]) for b in blocks_for_chunk if b.locator.get("type") == "note"
+                int(b.locator["line_end"])
+                for b in blocks_for_chunk
+                if b.locator.get("type") == "note"
             ]
             locator = build_note_locator(
                 document_id=document_id,
@@ -481,7 +497,12 @@ def pack_blocks(blocks: list[Block], *, document_id: int, kind: str) -> list[Chu
 
     final: list[Chunk] = []
     for chunk in [c for c in output if c.text.strip()]:
-        if chunk.token_count > MAX_TOKENS and "```" not in chunk.text and "~~~" not in chunk.text and not re.search(r"\|\s*[-:]+\s*\|", chunk.text):
+        if (
+            chunk.token_count > MAX_TOKENS
+            and "```" not in chunk.text
+            and "~~~" not in chunk.text
+            and not re.search(r"\|\s*[-:]+\s*\|", chunk.text)
+        ):
             for part in split_oversized_text(chunk.text, MAX_TOKENS):
                 final.append(Chunk(
                     ordinal=0,

@@ -57,4 +57,4 @@ class OCRProvider(ABC):
 def mean_confidence(lines: list[OCRLine]) -> float:
     if not lines:
         return 0.0
-    return sum(l.confidence for l in lines) / len(lines)
+    return sum(line.confidence for line in lines) / len(lines)

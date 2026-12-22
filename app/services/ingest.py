@@ -23,6 +23,7 @@ from app.services.documents import (
     set_status,
 )
 from app.services.extract import extract_document
+from app.services.indexing import index_document
 
 logger = logging.getLogger(__name__)
 
@@ -210,7 +211,14 @@ def ingest_file(
     return {"document": doc, "job_id": job_id}
 
 
-def _run_extraction(document_id: int, title: str, original_path: Path, kind: str, progress_queue, ocr_service=None):
+def _run_extraction(
+    document_id: int,
+    title: str,
+    original_path: Path,
+    kind: str,
+    progress_queue,
+    ocr_service=None,
+):
     def progress_cb(done: int, total: int) -> None:
         try:
             progress_queue.put_nowait((done, total))
@@ -218,7 +226,11 @@ def _run_extraction(document_id: int, title: str, original_path: Path, kind: str
             pass
 
     result = extract_document(
-        original_path, document_id=document_id, kind=kind, progress_cb=progress_cb, ocr_service=ocr_service
+        original_path,
+        document_id=document_id,
+        kind=kind,
+        progress_cb=progress_cb,
+        ocr_service=ocr_service,
     )
     conn = connect()
     try:
@@ -230,6 +242,17 @@ def _run_extraction(document_id: int, title: str, original_path: Path, kind: str
             result=result,
             confidence_threshold=settings.ocr_confidence_threshold,
         )
+        try:
+            indexed = index_document(conn, document_id)
+        except Exception:
+            # Extraction is already committed and valid; leave the document
+            # readable and let /api/embeddings/rebuild fix the vectors later.
+            logger.exception(
+                "Embedding indexing failed for document %s; run a rebuild",
+                document_id,
+            )
+            indexed = 0
+        logger.info("Indexed %s chunks for document %s", indexed, document_id)
     finally:
         conn.close()
     return result
