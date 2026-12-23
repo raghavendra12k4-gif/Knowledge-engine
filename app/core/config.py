@@ -23,6 +23,27 @@ class Settings(BaseSettings):
     ocr_vision_model: str = "gemini-2.5-flash"
     gemini_api_key: str | None = None
 
+    # LLM (Stage A5)
+    llm_provider: str = "gemini"
+    llm_model: str = "gemini-2.5-flash"
+    ollama_host: str = "http://localhost:11434"
+    llm_timeout_seconds: float = 60.0
+
+    # A5.6 Abstention — teach the system when not to answer.
+    #
+    # Retrieval scores (RRF) are ranking scores, not calibrated probabilities,
+    # so this gate is deliberately loose and tuned later (Stage C1).
+    abstention_enabled: bool = True
+    abstention_min_sources: int = 1
+    abstention_min_relevance: float = 0.02
+    # When true, low-confidence / flagged OCR sources do not count as evidence.
+    abstention_require_high_confidence: bool = True
+    abstention_min_confidence: float = 0.5
+
+    # A5.6 Conversation memory — keep the last N messages so follow-ups keep
+    # context without consuming unlimited context.
+    memory_max_messages: int = 10
+
     @property
     def originals_dir(self) -> Path:
         return self.data_dir / "originals"

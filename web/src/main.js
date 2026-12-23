@@ -5,6 +5,7 @@ import { mountLibrary } from "./screens/library.js";
 import { mountViewer } from "./screens/viewer.js";
 import { mountReview } from "./screens/review.js";
 import { mountSearch } from "./screens/search.js";
+import { mountAsk } from "./screens/ask.js";
 
 const app = document.getElementById("app");
 let currentMount = null;
@@ -18,6 +19,7 @@ function renderHome() {
         <a href="#/library" class="btn btn-primary">Go to Library</a>
         <a href="#/search" class="btn btn-link">Search</a>
         <a href="#/review" class="btn btn-link">Review flagged OCR</a>
+        <a href="#/ask" class="btn btn-link">Ask</a>
       </nav>
     </div>
   `;
@@ -47,15 +49,23 @@ function unmountCurrent() {
 
 function navigate(path) {
   unmountCurrent();
-  const docMatch = (path || "").match(/^#\/document\/(\d+)$/);
+  const docMatch = (path || "").match(/^#\/document\/(\d+)(\?[^#]*)?$/);
   if (path === "#/library") {
     currentMount = mountLibrary(app);
   } else if (path === "#/review") {
     currentMount = mountReview(app);
   } else if (path === "#/search") {
     currentMount = mountSearch(app);
+  } else if (path === "#/ask") {
+    currentMount = mountAsk(app);
   } else if (docMatch) {
-    currentMount = mountViewer(app, Number(docMatch[1]));
+    const params = new URLSearchParams(docMatch[2] || "");
+    const page = params.get("page") ? Number(params.get("page")) : null;
+    const bbox = params.get("bbox")
+      ? params.get("bbox").split(",").map(Number)
+      : null;
+    const chunk = params.get("chunk") ? Number(params.get("chunk")) : null;
+    currentMount = mountViewer(app, Number(docMatch[1]), { page, bbox, chunk });
   } else {
     renderHome();
   }

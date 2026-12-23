@@ -63,6 +63,7 @@ export const deleteDocument = (id) =>
 
 export const reprocessDocument = (id) =>
   postJSON(`${BASE}/documents/${id}/reprocess`, {});
+  postJSON(`${BASE}/documents/${id}/reprocess`, {});
 
 export const uploadDocument = (file) => {
   const form = new FormData();
@@ -94,4 +95,68 @@ export const subscribeJobEvents = (jobId, onEvent) => {
   es.onmessage = handler;
   es.onerror = () => es.close();
   return es;
+};
+
+export const createConversation = (title) =>
+  postJSON(`${BASE}/conversations`, { title });
+
+export const listConversations = (params = {}) => {
+  const qs = new URLSearchParams(params).toString();
+  return getJSON(`${BASE}/conversations${qs ? `?${qs}` : ""}`);
+};
+
+export const getConversation = (id) => getJSON(`${BASE}/conversations/${id}`);
+
+export const deleteConversation = (id) =>
+  fetch(`${BASE}/conversations/${id}`, { method: "DELETE" }).then(async (res) => {
+    if (!res.ok) {
+      const detail = (await res.json().catch(() => ({}))).detail || res.statusText;
+      throw new Error(detail);
+    }
+    return res.json();
+  });
+
+export const ask = (question, conversationId, onEvent) => {
+  return fetch(`${BASE}/ask`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      question,
+      conversation_id: conversationId,
+    }),
+  }).then(async (res) => {
+    if (!res.ok) {
+      const detail = (await res.json().catch(() => ({}))).detail || res.statusText;
+      throw new Error(detail);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        const eventLine = line.split("\n").find((l) => l.startsWith("data: "));
+        if (!eventLine) continue;
+        try {
+          onEvent(JSON.parse(eventLine.slice("data: ".length)));
+        } catch {
+          onEvent({ type: "raw", data: eventLine.slice("data: ".length) });
+        }
+      }
+    }
+    if (buffer.trim()) {
+      const eventLine = buffer.split("\n").find((l) => l.startsWith("data: "));
+      if (eventLine) {
+        try {
+          onEvent(JSON.parse(eventLine.slice("data: ".length)));
+        } catch {
+          onEvent({ type: "raw", data: eventLine.slice("data: ".length) });
+        }
+      }
+    }
+  });
 };

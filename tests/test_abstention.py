@@ -1,0 +1,80 @@
+"""Tests for the abstention gate (A5.6 A)."""
+
+from app.services.abstention import should_abstain
+from app.services.rag import Source
+
+
+def _source(*, score, chunk_id=1, confidence=None, text_source="native", flagged=False):
+    return Source(
+        source_id=f"S{chunk_id}",
+        chunk_id=chunk_id,
+        document_id=1,
+        title="doc.pdf",
+        locator={"type": "pdf", "document_id": 1, "page": 1},
+        text="some evidence text",
+        score=score,
+        confidence=confidence,
+        flagged=flagged,
+        text_source=text_source,
+        page_start=1,
+        page_end=1,
+    )
+
+
+def test_abstains_on_no_results():
+    decision = should_abstain([], query="anything at all")
+    assert decision.abstain is True
+    assert decision.reason == "no_results"
+    assert "I don't have enough information" in decision.missing_info
+    assert decision.research_action is not None
+    assert decision.research_action["label"] == "Research this on the web"
+    assert decision.research_action["enabled"] is False
+    assert decision.research_action["query"] == "anything at all"
+
+
+def test_abstains_below_relevance_threshold():
+    decision = should_abstain([_source(score=0.005)], query="quantum gravity")
+    assert decision.abstain is True
+    assert decision.reason == "below_threshold"
+    assert decision.research_action["enabled"] is False
+
+
+def test_answers_above_threshold():
+    decision = should_abstain([_source(score=0.5)], query="supervised learning")
+    assert decision.abstain is False
+    assert decision.reason == "sufficient_evidence"
+    assert decision.research_action is None
+
+
+def test_abstains_low_confidence_ocr_only():
+    decision = should_abstain(
+        [_source(score=0.5, confidence=0.3, text_source="ocr")],
+        query="supervised learning",
+    )
+    assert decision.abstain is True
+    assert decision.reason == "insufficient_evidence"
+    assert "low-confidence" in decision.missing_info or "OCR" in decision.missing_info
+    assert decision.evidence_summary["low_confidence_sources"] == 1
+
+
+def test_ocr_without_confidence_is_not_usable():
+    decision = should_abstain(
+        [_source(score=0.5, confidence=None, text_source="ocr")],
+        query="supervised learning",
+    )
+    assert decision.abstain is True
+    assert decision.reason == "insufficient_evidence"
+
+
+def test_non_ocr_source_counts_as_confident():
+    decision = should_abstain(
+        [_source(score=0.5, confidence=None, text_source="native")],
+        query="supervised learning",
+    )
+    assert decision.abstain is False
+
+
+def test_abstention_can_be_disabled():
+    decision = should_abstain([], query="x", enabled=False)
+    assert decision.abstain is False
+    assert decision.reason == "disabled"

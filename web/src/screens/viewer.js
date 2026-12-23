@@ -6,7 +6,7 @@
   pageImageUrl,
 } from "../api.js";
 
-export function mountViewer(container, docId) {
+export function mountViewer(container, docId, target = {}) {
   container.innerHTML = `
     <div class="viewer">
       <div class="viewer-header">
@@ -31,6 +31,9 @@ export function mountViewer(container, docId) {
   const pagesEl = container.querySelector("#viewer-pages");
   const chunksEl = container.querySelector("#viewer-chunks-list");
   let activeChunkId = null;
+  const targetPage = target.page ? Number(target.page) : null;
+  const targetBbox = target.bbox;
+  const targetChunk = target.chunk ? Number(target.chunk) : null;
 
   function showError(message) {
     errorEl.textContent = message;
@@ -251,8 +254,12 @@ export function mountViewer(container, docId) {
       metaEl.textContent = `${doc.kind} · ${doc.status}${doc.error ? ` · ${doc.error}` : ""}`;
       const pages = pagesRes.pages || [];
       const chunks = chunksRes.chunks || [];
-      renderPages(doc, pages, null, null);
+      renderPages(doc, pages, targetPage, targetBbox);
       renderChunks(chunks, pages);
+      if (targetChunk) {
+        const chunk = chunks.find((c) => c.id === targetChunk);
+        if (chunk) selectChunk(chunk, pages);
+      }
     } catch (err) {
       titleEl.textContent = "Document";
       showError(`Could not load document: ${err.message}`);
