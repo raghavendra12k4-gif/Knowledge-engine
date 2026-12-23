@@ -220,6 +220,35 @@ def _base_result(
     }
 
 
+def _matching_document_ids(
+    conn: sqlite3.Connection,
+    *,
+    kind: str | None,
+    tag: str | None,
+    date: str | None,
+) -> list[int] | None:
+    """Return document IDs matching the filters, or None when no filter applies.
+
+    Used to push document-level metadata filters into vector retrieval so the
+    top-k is computed among matching documents rather than globally.
+    """
+    if kind is None and tag is None and date is None:
+        return None
+    sql = "SELECT id FROM documents WHERE 1=1"
+    params: list[Any] = []
+    if kind is not None:
+        sql += " AND kind = ?"
+        params.append(kind)
+    if tag is not None:
+        sql += " AND EXISTS (SELECT 1 FROM json_each(tags) AS j WHERE j.value = ?)"
+        params.append(tag)
+    if date is not None:
+        sql += " AND date(created_at) = ?"
+        params.append(date)
+    rows = conn.execute(sql, params).fetchall()
+    return [int(row["id"]) for row in rows]
+
+
 def search(
     conn: sqlite3.Connection,
     query: str,
@@ -263,16 +292,26 @@ def search(
                     "highlight": row["highlight"],
                 }
 
+    # Push document-level metadata filters into vector retrieval so the top-k
+    # is computed among matching documents rather than globally (post-filtering
+    # alone can drop a relevant document that ranks beyond the candidate cap).
+    matching_doc_ids = _matching_document_ids(conn, kind=kind, tag=tag, date=date)
+
     vector_hits: dict[int, dict] = {}
     if mode in {"hybrid", "semantic"} and vector_store.count() > 0:
-        vector = embedder.embed([query], kind="query")[0]
-        for rank, (chunk_id, similarity, _metadata) in enumerate(
-            vector_store.query(vector, k=_CANDIDATES), start=1
-        ):
-            vector_hits[int(chunk_id)] = {
-                "vector_rank": rank,
-                "vector_score": float(similarity),
-            }
+        # Skip vector retrieval entirely when filters match no documents.
+        if matching_doc_ids is None or matching_doc_ids:
+            vector = embedder.embed([query], kind="query")[0]
+            where = None
+            if matching_doc_ids is not None:
+                where = {"document_id": {"$in": matching_doc_ids}}
+            for rank, (chunk_id, similarity, _metadata) in enumerate(
+                vector_store.query(vector, k=_CANDIDATES, where=where), start=1
+            ):
+                vector_hits[int(chunk_id)] = {
+                    "vector_rank": rank,
+                    "vector_score": float(similarity),
+                }
 
     candidate_ids = list(dict.fromkeys([*fts_hits, *vector_hits]))
     chunks = _load_chunks(conn, candidate_ids)
