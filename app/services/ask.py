@@ -175,7 +175,6 @@ def _run_turn(
     # Outer trace for the whole ask turn.
     chunk_ids: list[int] = []
     assistant_message_id: int | None = None
-    rewritten_query: str | None = None
     sources_payload: list[dict[str, Any]] = []
 
     with trace(
@@ -200,15 +199,15 @@ def _run_turn(
 
         yield _event("started", {"conversation_id": conversation_id})
 
-        # 2. Save the user message so both turns of this exchange persist.
-        conversation_service.save_user_message(conn, conversation_id, question)
-
-        # 3. Memory: previous turns only — the message just saved is excluded so
-        #    history never contains the question being answered right now.
+        # 2. Memory: previous turns only — history never contains the question
+        #    being answered right now, so fetch before saving the user message.
         history_messages = fetch_recent_messages(
             conn, conversation_id, limit=settings.memory_max_messages
         )
         history_text = build_conversation_history(history_messages)
+
+        # 3. Save the user message so both turns of this exchange persist.
+        conversation_service.save_user_message(conn, conversation_id, question)
 
         # 4. Rewrite the follow-up into a standalone, self-contained query.
         yield _event("retrieval", {"phase": "rewrite", "query": question})
@@ -229,7 +228,6 @@ def _run_turn(
                 max_sources=8,
                 token_budget=6000,
             )
-        rewritten_query = ctx.rewritten_query
         rewrite_span.set(
             duration_ms=rewrite_span.duration_ms or 0,
             payload={
@@ -251,7 +249,7 @@ def _run_turn(
 
         # 5. Abstention: refuse to answer when evidence is missing or weak.
         decision: AbstentionDecision = should_abstain(
-            ctx.sources, query=ctx.rewritten_query or question
+            ctx.sources, query=question
         )
         if decision.abstain:
             assistant_message = conversation_service.save_assistant_message(
@@ -353,7 +351,11 @@ def _run_turn(
             )
             conversation_service.save_assistant_message(
                 conn, conversation_id, refusal,
-                answer={"kind": "abstention", "reason": "invalid_response", "missing_info": refusal},
+                answer={
+                    "kind": "abstention",
+                    "reason": "invalid_response",
+                    "missing_info": refusal,
+                },
             )
             yield _event(
                 "abstained",
@@ -363,7 +365,7 @@ def _run_turn(
             return
 
         source_texts = {source.source_id: source.text for source in ctx.sources}
-        verification = verify_answer(answer, source_texts)
+        verification = verify_answer(answer, source_texts, policy="remove")
         if not verification.kept_claims:
             refusal = (
                 "I couldn't verify any part of that answer against the cited sources, "

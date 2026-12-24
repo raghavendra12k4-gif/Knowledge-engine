@@ -38,6 +38,21 @@ QUOTE_THRESHOLD = 0.85
 # asserts the negated form of a concept the source asserts (and does not also
 # assert the positive form), the claim is treated as contradictory.
 _NEGATION_PREFIXES = ("un", "non", "dis", "anti", "mis")
+_NEGATION_WORDS = {"not", "no", "never", "cannot", "without", "n't"}
+
+
+def _has_negation(text: str) -> bool:
+    """Return True if *text* contains a negation marker."""
+    norm = _normalize_text(text or "")
+    for word in norm.split():
+        if word in _NEGATION_WORDS:
+            return True
+        if "n't" in word:
+            return True
+    for neg in ("not", "no", "never", "cannot", "without"):
+        if re.search(rf"\b{re.escape(neg)}\b", norm):
+            return True
+    return "n't" in norm
 
 _STOPWORDS = {
     "the",
@@ -342,6 +357,27 @@ def _content_tokens(text: str) -> set[str]:
     return {token for token in tokens if len(token) > 2 and token not in _STOPWORDS}
 
 
+def _sentence_split(text: str) -> list[str]:
+    return [s.strip() for s in re.split(r"[.!?]+", text or "") if s.strip()]
+
+
+def _best_sentence(claim_text: str, source_text: str) -> str:
+    """Pick the source sentence sharing the most content words with the claim."""
+    sentences = _sentence_split(source_text)
+    if not sentences:
+        return source_text or ""
+    claim_tokens = _content_tokens(claim_text)
+    best_score = -1
+    best_sentence = source_text or ""
+    for sent in sentences:
+        sent_tokens = _content_tokens(sent)
+        overlap = len(claim_tokens & sent_tokens)
+        if overlap > best_score:
+            best_score = overlap
+            best_sentence = sent
+    return best_sentence
+
+
 def _negated_base(token: str) -> str | None:
     for prefix in _NEGATION_PREFIXES:
         if token.startswith(prefix) and len(token) - len(prefix) >= 3:
@@ -366,6 +402,13 @@ def _lexical_support(claim_text: str, source_text: str) -> tuple[float, bool]:
         return 0.0, _has_contradiction(claim_tokens, source_tokens)
     coverage = len(claim_tokens & source_tokens) / len(claim_tokens)
     contradiction = _has_contradiction(claim_tokens, source_tokens)
+
+    # Negation mismatch: if only one side contains a negation, the claim is
+    # contradicted (e.g. "X is not stable" vs "X is stable").
+    best_src = _best_sentence(claim_text, source_text)
+    if _has_negation(claim_text) != _has_negation(best_src):
+        contradiction = True
+
     return coverage, contradiction
 
 

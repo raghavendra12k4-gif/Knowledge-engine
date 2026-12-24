@@ -51,6 +51,8 @@ class Source:
     page_start: int | None = None
     page_end: int | None = None
     heading_path: str | None = None
+    vector_score: float | None = None
+    matched_terms: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -104,10 +106,10 @@ def _coerce_locator(value: Any, document_id: int) -> dict:
 
 
 def _source_from_result(result: dict, source_id: str) -> Source:
-    document_id = int(result["document_id"])
+    document_id = int(result.get("document_id", 0))
     return Source(
         source_id=source_id,
-        chunk_id=int(result["chunk_id"]),
+        chunk_id=int(result.get("chunk_id", 0)),
         document_id=document_id,
         title=result.get("title", ""),
         locator=_coerce_locator(result.get("locator"), document_id),
@@ -119,6 +121,8 @@ def _source_from_result(result: dict, source_id: str) -> Source:
         page_start=result.get("page_start"),
         page_end=result.get("page_end"),
         heading_path=result.get("heading_path"),
+        vector_score=result.get("vector_score"),
+        matched_terms=result.get("matched_terms") or [],
     )
 
 

@@ -5,7 +5,7 @@ from app.services.abstention import should_abstain
 from app.services.rag import Source
 
 
-def _source(*, score, chunk_id=1, confidence=None, text_source="native", flagged=False):
+def _source(*, score, chunk_id=1, confidence=None, text_source="native", flagged=False, vector_score=None, matched_terms=None):
     return Source(
         source_id=f"S{chunk_id}",
         chunk_id=chunk_id,
@@ -19,6 +19,8 @@ def _source(*, score, chunk_id=1, confidence=None, text_source="native", flagged
         text_source=text_source,
         page_start=1,
         page_end=1,
+        vector_score=vector_score,
+        matched_terms=matched_terms if matched_terms is not None else [],
     )
 
 
@@ -41,7 +43,7 @@ def test_abstains_below_relevance_threshold():
 
 
 def test_answers_above_threshold():
-    decision = should_abstain([_source(score=0.5)], query="supervised learning")
+    decision = should_abstain([_source(score=0.5, vector_score=0.8)], query="supervised learning")
     assert decision.abstain is False
     assert decision.reason == "sufficient_evidence"
     assert decision.research_action is None
@@ -54,7 +56,7 @@ def test_default_threshold_is_below_single_channel_rank_one_floor():
 
 
 def test_does_not_abstain_on_single_channel_rank_one_rrf():
-    decision = should_abstain([_source(score=1 / 61)], query="supervised learning")
+    decision = should_abstain([_source(score=1 / 61, vector_score=0.8)], query="supervised learning")
     assert decision.abstain is False
     assert decision.reason == "sufficient_evidence"
     assert decision.evidence_summary["top_score"] == 1 / 61
@@ -62,7 +64,7 @@ def test_does_not_abstain_on_single_channel_rank_one_rrf():
 
 def test_abstains_low_confidence_ocr_only():
     decision = should_abstain(
-        [_source(score=0.5, confidence=0.3, text_source="ocr")],
+        [_source(score=0.5, confidence=0.3, text_source="ocr", vector_score=0.8)],
         query="supervised learning",
     )
     assert decision.abstain is True
@@ -73,7 +75,7 @@ def test_abstains_low_confidence_ocr_only():
 
 def test_ocr_without_confidence_is_not_usable():
     decision = should_abstain(
-        [_source(score=0.5, confidence=None, text_source="ocr")],
+        [_source(score=0.5, confidence=None, text_source="ocr", vector_score=0.8)],
         query="supervised learning",
     )
     assert decision.abstain is True
@@ -82,7 +84,7 @@ def test_ocr_without_confidence_is_not_usable():
 
 def test_non_ocr_source_counts_as_confident():
     decision = should_abstain(
-        [_source(score=0.5, confidence=None, text_source="native")],
+        [_source(score=0.5, confidence=None, text_source="native", vector_score=0.8)],
         query="supervised learning",
     )
     assert decision.abstain is False

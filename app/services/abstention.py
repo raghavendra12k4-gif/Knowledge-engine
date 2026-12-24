@@ -18,6 +18,11 @@ from typing import Any
 
 from app.core.config import settings
 from app.services.rag import Source
+from app.services.search import _STOPWORDS, _TOKEN_RE
+
+
+def _meaningful_tokens(text: str) -> list[str]:
+    return [t for t in _TOKEN_RE.findall(text or "") if t.lower() not in _STOPWORDS]
 
 
 @dataclass(frozen=True)
@@ -71,7 +76,6 @@ def should_abstain(
     evidence: dict[str, Any] = {
         "retrieved": len(sources),
         "top_score": sources[0].score if sources else 0.0,
-        "min_relevance": settings.abstention_min_relevance,
         "min_sources": settings.abstention_min_sources,
     }
 
@@ -110,10 +114,28 @@ def should_abstain(
             "No relevant chunks were found for your question.",
         )
 
-    # 2. Relevance gate: the best match is not closely related to the question.
-    # RRF scores are ranking scores, not calibrated probabilities.
-    top_score = sources[0].score
-    if top_score < settings.abstention_min_relevance:
+    # 2. Relevance gate: need vector similarity OR keyword coverage.
+    top_vector = max((source.vector_score or 0.0) for source in sources)
+    query_terms = _meaningful_tokens(query)
+    query_terms = _meaningful_tokens(query)
+    query_term_count = len(query_terms)
+    if query_term_count > 0:
+        top_coverage = max(
+            (len(source.matched_terms) / query_term_count for source in sources),
+            default=0.0,
+        )
+    else:
+        top_coverage = 0.0
+
+    evidence["top_vector"] = top_vector if sources else 0.0
+    evidence["top_coverage"] = top_coverage if sources else 0.0
+    evidence["min_vector_similarity"] = settings.abstention_min_vector_similarity
+    evidence["min_keyword_coverage"] = settings.abstention_min_keyword_coverage
+
+    if (
+        top_vector < settings.abstention_min_vector_similarity
+        and top_coverage < settings.abstention_min_keyword_coverage
+    ):
         return _abstain(
             "below_threshold",
             "I don't have enough information in your documents to answer that reliably. "

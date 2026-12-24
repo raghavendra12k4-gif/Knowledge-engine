@@ -38,6 +38,10 @@ class Settings(BaseSettings):
     abstention_enabled: bool = True
     abstention_min_sources: int = 1
     abstention_min_relevance: float = 0.015
+    # Off-topic gate: a source must have enough vector similarity OR contain
+    # most of the question's meaningful words.
+    abstention_min_vector_similarity: float = 0.6
+    abstention_min_keyword_coverage: float = 0.6
     # When true, low-confidence / flagged OCR sources do not count as evidence.
     abstention_require_high_confidence: bool = True
     abstention_min_confidence: float = 0.5

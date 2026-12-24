@@ -54,6 +54,22 @@ _STOPWORDS = {
     "do",
     "does",
     "did",
+    # Question words / filler
+    "what",
+    "how",
+    "why",
+    "when",
+    "where",
+    "which",
+    "who",
+    "me",
+    "my",
+    "i",
+    "you",
+    "about",
+    "explain",
+    "tell",
+    "please",
 }
 
 
@@ -61,12 +77,21 @@ def _tokens(query: str) -> list[str]:
     return _TOKEN_RE.findall(query or "")
 
 
-def _fts_match_query(query: str) -> str | None:
+def _fts_match_query(query: str, *, mode: str = "hybrid") -> str | None:
     tokens = _tokens(query)
     if not tokens:
         return None
-    quoted = ['"' + token.replace('"', '""') + '"' for token in tokens]
-    return " OR ".join(quoted)
+    meaningful = [t for t in tokens if t.lower() not in _STOPWORDS]
+    if meaningful:
+        quoted = ['"' + token.replace('"', '""') + '"' for token in meaningful]
+        return " OR ".join(quoted)
+    # Nothing left after stopword filtering.
+    if mode == "keyword":
+        # Fall back to all words.
+        quoted = ['"' + token.replace('"', '""') + '"' for token in tokens]
+        return " OR ".join(quoted)
+    # Hybrid/semantic: let vector search handle it alone.
+    return None
 
 
 def _contains(text: str, token: str) -> bool:
@@ -273,7 +298,7 @@ def search(
 
     fts_hits: dict[int, dict] = {}
     if mode in {"hybrid", "keyword"}:
-        match = _fts_match_query(query)
+        match = _fts_match_query(query, mode=mode)
         if match is not None:
             for rank, row in enumerate(
                 _fetch_fts(
