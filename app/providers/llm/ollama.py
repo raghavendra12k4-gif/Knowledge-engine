@@ -14,6 +14,7 @@ import httpx
 from app.core.config import settings
 from app.providers.llm.base import (
     LLMInvalidResponse,
+    LLMMessage,
     LLMProvider,
     LLMProviderError,
     LLMResponse,
@@ -52,10 +53,13 @@ class OllamaProvider(LLMProvider):
         self,
         messages,
         *,
+        system: str | None = None,
         schema: dict[str, Any] | None = None,
         tools: list[dict[str, Any]] | None = None,
     ) -> LLMResponse:
         norm = _normalize_messages(messages)
+        if system:
+            norm = [LLMMessage(role="system", content=system), *norm]
         body: dict[str, Any] = {
             "model": self._model,
             "messages": [{"role": m.role, "content": m.content} for m in norm],

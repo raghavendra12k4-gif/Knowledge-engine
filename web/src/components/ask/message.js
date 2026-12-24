@@ -1,4 +1,5 @@
 import { escapeHtml, renderCitations } from "./citation.js";
+import { verificationNoteHTML } from "./verification-note.js";
 
 export function createUserMessage(text) {
   const div = document.createElement("div");
@@ -58,12 +59,7 @@ export function renderMessage(message, sources) {
     } else {
       let html = renderCitations(message.content, messageSources);
       if (answer && answer.verification) {
-        const unsupported = (answer.verification.claims || []).filter(
-          (c) => c.action === "removed" || c.status === "unsupported"
-        ).length;
-        if (unsupported) {
-          html += `<p class="ask-verification">${unsupported} claim(s) could not be verified against the cited sources and were removed.</p>`;
-        }
+        html += verificationNoteHTML(answer.verification);
       }
       body.innerHTML = html;
     }

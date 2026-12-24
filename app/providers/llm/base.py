@@ -3,7 +3,7 @@
 Providers turn a list of chat messages into a text (optionally structured)
 response behind one common contract:
 
-    LLM.generate(messages, schema=None, tools=None) -> LLMResponse
+    LLM.generate(messages, system=None, schema=None, tools=None) -> LLMResponse
 
 Concrete providers live in this package and are selected through
 :func:`app.providers.llm.factory.get_llm_provider` so the rest of the
@@ -101,11 +101,16 @@ class LLMProvider(ABC):
         self,
         messages: Messages,
         *,
+        system: str | None = None,
         schema: dict[str, Any] | None = None,
         tools: list[dict[str, Any]] | None = None,
     ) -> LLMResponse:
         """Generate a completion for *messages*.
 
+        *system* is an optional system prompt.  Providers that support a native
+        system slot expose it separately (Gemini ``systemInstruction``,
+        Ollama ``role: system``); implementations may also fold it into
+        *messages*.
         *schema* is a JSON Schema dict requesting structured JSON output.
         *tools* is a list of tool/function declarations the model may call.
 

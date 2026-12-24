@@ -31,11 +31,13 @@ class Settings(BaseSettings):
 
     # A5.6 Abstention — teach the system when not to answer.
     #
-    # Retrieval scores (RRF) are ranking scores, not calibrated probabilities,
-    # so this gate is deliberately loose and tuned later (Stage C1).
+    # Retrieval scores (RRF) are ranking scores, not calibrated probabilities, so
+    # this gate is deliberately loose and tuned later (Stage C1).  The default
+    # sits below the rank-one single-channel RRF floor (1/61 ~= 0.0164) so a
+    # strong hit found by only one retrieval channel is not auto-abstained.
     abstention_enabled: bool = True
     abstention_min_sources: int = 1
-    abstention_min_relevance: float = 0.02
+    abstention_min_relevance: float = 0.015
     # When true, low-confidence / flagged OCR sources do not count as evidence.
     abstention_require_high_confidence: bool = True
     abstention_min_confidence: float = 0.5

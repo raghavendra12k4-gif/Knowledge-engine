@@ -87,10 +87,13 @@ class GeminiProvider(LLMProvider):
         self,
         messages,
         *,
+        system: str | None = None,
         schema: dict[str, Any] | None = None,
         tools: list[dict[str, Any]] | None = None,
     ) -> LLMResponse:
         norm = _normalize_messages(messages)
+        if system:
+            norm = [LLMMessage(role="system", content=system), *norm]
         system_text, contents = self._build_parts(norm)
 
         generation_config: dict[str, Any] = {"temperature": 0.2}

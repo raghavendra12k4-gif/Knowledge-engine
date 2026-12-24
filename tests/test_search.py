@@ -2,6 +2,7 @@ import json
 import time
 
 import pymupdf
+import pytest
 
 from app.core.db import connect
 
@@ -58,6 +59,43 @@ def _search(client, **params):
     response = client.get("/api/search", params=params)
     assert response.status_code == 200, response.text
     return response.json()
+
+
+class _EmptyVectorStore:
+    """Vector backend with no vectors, forcing single-channel (FTS) results."""
+
+    def count(self) -> int:
+        return 0
+
+    def query(self, *args, **kwargs):
+        return []
+
+
+def test_single_channel_rank_one_survives_relevance_gate(client):
+    from app.services import search as search_service
+    from app.services.abstention import should_abstain
+    from app.services.rag import _source_from_result
+
+    doc_id = _upload(client, "single.md", b"zebra finch diet seeds\n")
+    assert _wait_ready(client, doc_id, timeout=30)["status"] == "ready"
+
+    conn = connect()
+    try:
+        data = search_service.search(
+            conn, "zebra finch diet", limit=10, vector_store=_EmptyVectorStore()
+        )
+    finally:
+        conn.close()
+
+    top = data["results"][0]
+    assert top["vector_rank"] is None
+    assert top["sources"] == ["fts"]
+    # Rank-one single-channel RRF: 1 / (60 + 1).
+    assert top["score"] == pytest.approx(1 / 61)
+
+    decision = should_abstain([_source_from_result(top, "S1")], query="zebra finch diet")
+    assert decision.abstain is False
+    assert decision.reason == "sufficient_evidence"
 
 
 def test_hybrid_search_returns_rank_breakdown(client):

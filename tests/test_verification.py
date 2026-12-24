@@ -244,3 +244,70 @@ def test_claim_with_quote_parses_backward_compatible():
     assert a.quote is None
     b = Claim.model_validate({"text": "t", "source_ids": ["S1"], "quote": "q"})
     assert b.quote == "q"
+
+
+def _mixed_answer(markdown: str) -> AnswerResponse:
+    return AnswerResponse(
+        answer_markdown=markdown,
+        claims=[
+            Claim(
+                text="Supervised learning uses labelled training data",
+                source_ids=["S1"],
+                quote="Supervised learning uses labelled training data",
+            ),
+            Claim(
+                text="The model is made of cheese",
+                source_ids=["S2"],
+                quote="a fabricated quote that is not in the source",
+            ),
+        ],
+        missing_info="",
+        confidence=0.9,
+    )
+
+
+def test_mark_policy_rebuilds_markdown_from_claims_only():
+    answer = _mixed_answer(
+        "Supervised learning uses labelled training data. "
+        "The model is made of cheese. "
+        "This sentence exists only in markdown."
+    )
+    report = verify_answer(answer, SOURCES, policy="mark")
+    applied = report.apply_policy()
+
+    assert applied["answer_markdown"] == report.final_answer_markdown
+    assert "Supervised learning uses labelled training data" in applied["answer_markdown"]
+    assert "The model is made of cheese" in applied["answer_markdown"]
+    # Statements not backed by a claim never reach the display, even when marked.
+    assert "This sentence exists only in markdown" not in applied["answer_markdown"]
+    assert applied["counts"]["marked"] == 1
+    assert applied["counts"]["removed"] == 0
+
+
+def test_remove_policy_rebuilds_markdown_and_drops_unsupported():
+    answer = _mixed_answer(
+        "Supervised learning uses labelled training data. "
+        "The model is made of cheese. "
+        "This sentence exists only in markdown."
+    )
+    report = verify_answer(answer, SOURCES, policy="remove")
+    applied = report.apply_policy()
+
+    assert "The model is made of cheese" not in applied["answer_markdown"]
+    assert "This sentence exists only in markdown" not in applied["answer_markdown"]
+    assert "Supervised learning uses labelled training data" in applied["answer_markdown"]
+    # Citations for surviving claims are restored.
+    assert applied["answer_markdown"].endswith("[S1]")
+    assert applied["counts"]["removed"] == 1
+    assert applied["counts"]["kept"] == 1
+    # The model's original text is preserved for audit, not displayed.
+    assert applied["source_answer_markdown"] == answer.answer_markdown
+    assert applied["final_answer_markdown"] == applied["answer_markdown"]
+
+
+def test_to_dict_exposes_final_markdown_and_counts():
+    report = verify_answer(_mixed_answer("ignored"), SOURCES, policy="remove")
+    record = report.to_dict()
+    assert record["final_answer_markdown"] == report.final_answer_markdown
+    assert record["source_answer_markdown"] == "ignored"
+    assert record["counts"] == {"kept": 1, "removed": 1, "marked": 0}

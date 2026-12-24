@@ -5,8 +5,10 @@ in your documents to answer that reliably" instead of guessing.
 
 Retrieval scores from A4 (RRF: ``1 / (60 + rank)``) are ranking scores, not
 calibrated probabilities, so this module applies a configurable relevance gate
-rather than interpreting a raw score as confidence. Threshold tuning is deferred
-to Stage C1.
+rather than interpreting a raw score as confidence.  The default threshold is
+kept below the rank-one single-channel RRF floor (``1/61 ~= 0.0164``) so a strong
+single-channel hit is not auto-abstained; threshold calibration against an
+evaluation set is deferred to Stage C1.
 """
 
 from __future__ import annotations

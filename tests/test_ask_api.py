@@ -5,6 +5,7 @@ import time
 
 from app.providers.llm.base import LLMResponse
 from app.services import ask as ask_service
+from app.services.verification import verify_answer
 
 
 def _upload(client, name, content, mime="text/markdown"):
@@ -179,3 +180,64 @@ def test_ask_follow_up_keeps_context(client, monkeypatch):
     detail = client.get(f"/api/conversations/{conv_id}")
     roles = [m["role"] for m in detail.json()["messages"]]
     assert roles == ["user", "assistant", "user", "assistant"]
+
+
+def test_ask_stores_and_streams_policy_final_answer(client, monkeypatch):
+    class RemovePolicyFake(_FakeLLM):
+        def generate(self, messages, *, system=None, schema=None):
+            if system and system.startswith("You rewrite"):
+                return super().generate(messages, system=system, schema=schema)
+            return LLMResponse(
+                text=json.dumps(
+                    {
+                        "answer_markdown": (
+                            "Supervised learning uses labelled training data. "
+                            "The model is made of cheese."
+                        ),
+                        "claims": [
+                            {
+                                "text": "Supervised learning uses labelled training data",
+                                "source_ids": ["S1"],
+                                "quote": "Supervised learning uses labelled training data",
+                            },
+                            {
+                                "text": "The model is made of cheese",
+                                "source_ids": ["S1"],
+                                "quote": "a fabricated quote that is not in the source",
+                            },
+                        ],
+                        "missing_info": "",
+                        "confidence": 0.9,
+                    }
+                ),
+                provider="fake",
+                model="fake",
+            )
+
+    monkeypatch.setattr(ask_service, "get_llm_provider", lambda: RemovePolicyFake())
+    monkeypatch.setattr(
+        ask_service,
+        "verify_answer",
+        lambda answer, sources, policy="mark": verify_answer(answer, sources, policy="remove"),
+    )
+
+    doc_id = _upload(client, "ml.md", b"supervised learning uses labelled training data\n")
+    assert _wait_ready(client, doc_id)["status"] == "ready"
+    response = client.post(
+        "/api/ask",
+        json={"question": "What is supervised learning?", "conversation_id": None},
+    )
+    assert response.status_code == 200, response.text
+    events = _sse_events(response.text)
+    complete = [e for e in events if e["type"] == "completed"][0]
+    final_markdown = complete["answer"]["answer"]["answer_markdown"]
+    assert "Supervised learning uses labelled training data" in final_markdown
+    assert "The model is made of cheese" not in final_markdown
+    assert complete["answer"]["verification"]["counts"]["removed"] == 1
+
+    # The persisted assistant message matches what was streamed to the user.
+    conversations = client.get("/api/conversations").json()["conversations"]
+    conv_id = conversations[0]["id"]
+    detail = client.get(f"/api/conversations/{conv_id}")
+    assistant = [m for m in detail.json()["messages"] if m["role"] == "assistant"][0]
+    assert assistant["content"] == final_markdown

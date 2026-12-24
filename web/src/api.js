@@ -63,7 +63,6 @@ export const deleteDocument = (id) =>
 
 export const reprocessDocument = (id) =>
   postJSON(`${BASE}/documents/${id}/reprocess`, {});
-  postJSON(`${BASE}/documents/${id}/reprocess`, {});
 
 export const uploadDocument = (file) => {
   const form = new FormData();

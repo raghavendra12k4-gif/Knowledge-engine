@@ -1,5 +1,6 @@
 """Tests for the abstention gate (A5.6 A)."""
 
+from app.core.config import settings
 from app.services.abstention import should_abstain
 from app.services.rag import Source
 
@@ -44,6 +45,19 @@ def test_answers_above_threshold():
     assert decision.abstain is False
     assert decision.reason == "sufficient_evidence"
     assert decision.research_action is None
+
+
+def test_default_threshold_is_below_single_channel_rank_one_floor():
+    # Hybrid RRF for a rank-one hit in one channel only is 1/(60+1) ~= 0.0164.
+    # The old 0.02 default rejected exactly this; the default must sit below it.
+    assert settings.abstention_min_relevance < 1 / 61
+
+
+def test_does_not_abstain_on_single_channel_rank_one_rrf():
+    decision = should_abstain([_source(score=1 / 61)], query="supervised learning")
+    assert decision.abstain is False
+    assert decision.reason == "sufficient_evidence"
+    assert decision.evidence_summary["top_score"] == 1 / 61
 
 
 def test_abstains_low_confidence_ocr_only():

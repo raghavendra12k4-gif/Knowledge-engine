@@ -5,6 +5,7 @@ import {
   getConversation,
 } from "../api.js";
 import { escapeHtml } from "../components/ask/citation.js";
+import { verificationNoteHTML } from "../components/ask/verification-note.js";
 import { createSourceDrawer } from "../components/ask/source-drawer.js";
 import { createConversationList } from "../components/ask/conversation-list.js";
 import { createChatInput } from "../components/ask/chat-input.js";
@@ -224,11 +225,8 @@ export function mountAsk(container) {
               event.answer.answer_markdown || assistantContent,
               sources
             );
-            const unsupported = (event.answer.verification?.claims || []).filter(
-              (c) => c.action === "removed" || c.status === "unsupported"
-            ).length;
-            if (unsupported) {
-              assistantBody.innerHTML += `<p class="ask-verification">${unsupported} claim(s) could not be verified against the cited sources and were removed.</p>`;
+            if (event.answer.verification) {
+              assistantBody.innerHTML += verificationNoteHTML(event.answer.verification);
             }
           }
           currentAssistantEl = null;

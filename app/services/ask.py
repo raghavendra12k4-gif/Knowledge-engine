@@ -364,14 +364,39 @@ def _run_turn(
 
         source_texts = {source.source_id: source.text for source in ctx.sources}
         verification = verify_answer(answer, source_texts)
-        payload = build_answer_payload(answer, prompt.ref)
+        if not verification.kept_claims:
+            refusal = (
+                "I couldn't verify any part of that answer against the cited sources, "
+                "so I won't present it. Try rephrasing your question or uploading the "
+                "relevant documents."
+            )
+            conversation_service.save_assistant_message(
+                conn,
+                conversation_id,
+                refusal,
+                answer={
+                    "kind": "abstention",
+                    "reason": "no_verified_claims",
+                    "missing_info": refusal,
+                    "evidence": [],
+                },
+            )
+            yield _event(
+                "abstained",
+                {"missing_info": refusal, "reason": "no_verified_claims"},
+            )
+            yield _event("completed", {})
+            return
+        final_markdown = verification.final_answer_markdown
+        display_answer = answer.model_copy(update={"answer_markdown": final_markdown})
+        payload = build_answer_payload(display_answer, prompt.ref)
         payload["verification"] = verification.to_dict()
         # Persist the sources with the answer so citations in past turns stay
         # clickable when the conversation history is reloaded.
         payload["sources"] = sources_payload
 
         assistant_message = conversation_service.save_assistant_message(
-            conn, conversation_id, answer.answer_markdown, answer=payload
+            conn, conversation_id, final_markdown, answer=payload
         )
         assistant_message_id = int(assistant_message["id"])
 
@@ -410,8 +435,8 @@ def _run_turn(
             },
         )
 
-        # 7. Stream the answer text, then the final validated structured answer.
-        for chunk in _chunk_text(answer.answer_markdown, token_chunk_size):
+        # 7. Stream the verified answer text, then the final validated structured answer.
+        for chunk in _chunk_text(final_markdown, token_chunk_size):
             yield _event("token", {"delta": chunk})
             if token_delay:
                 time.sleep(token_delay)

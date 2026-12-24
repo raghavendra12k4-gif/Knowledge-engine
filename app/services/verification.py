@@ -16,6 +16,11 @@ Two independent layers:
 
 Unsupported claims are marked or removed via a policy, and every decision records
 a reason and a machine-readable record (:meth:`VerificationReport.to_dict`).
+
+The displayed answer is rebuilt from the claims that survive the policy, so it
+contains only statements the verifier actually saw.  This is a lexical heuristic,
+not semantic entailment: coverage and negation checks are useful filters, but
+they do not prove a claim is true.
 """
 
 from __future__ import annotations
@@ -148,6 +153,15 @@ class ClaimVerification:
         }
 
 
+def _render_claim(claim_text: str, source_ids: list[str]) -> str:
+    """Render one claim as display text, ensuring its sources are cited."""
+    text = claim_text.strip()
+    missing = [sid for sid in source_ids if f"[{sid}]" not in text]
+    if missing:
+        text = f"{text} " + " ".join(f"[{sid}]" for sid in missing)
+    return text
+
+
 @dataclass
 class VerificationReport:
     """Verification results for every claim in an answer."""
@@ -177,11 +191,34 @@ class VerificationReport:
             counts[result.status.value] = counts.get(result.status.value, 0) + 1
         return counts
 
+    @property
+    def action_counts(self) -> dict[str, int]:
+        return {
+            "kept": len(self.kept_claims),
+            "removed": len(self.removed_claims),
+            "marked": len(self.marked_claims),
+        }
+
+    @property
+    def final_answer_markdown(self) -> str:
+        """The answer shown to the user, rebuilt from claims surviving the policy.
+
+        Under ``remove`` only claims that passed are shown; under ``mark`` every
+        claim is kept and its status remains available in :attr:`results`.
+        Rebuilding (rather than trusting ``answer_markdown``) guarantees the
+        displayed text is composed entirely of verified or kept claims.
+        """
+        kept = self.kept_claims
+        return "\n\n".join(_render_claim(r.claim_text, r.source_ids) for r in kept)
+
     def apply_policy(self) -> dict[str, Any]:
         """Return a serializable answer respecting the policy.
 
         ``remove`` drops unsupported claims; ``mark`` keeps them but flags each
         with its verification status/action so the UI can clearly mark them.
+        ``answer_markdown`` is the final displayed text rebuilt from surviving
+        claims; ``source_answer_markdown`` preserves the model's original text
+        for audit.
         """
         if self.policy == "remove":
             kept = [r for r in self.results if r.action != "removed"]
@@ -189,11 +226,15 @@ class VerificationReport:
         else:  # mark
             kept = list(self.results)
             removed = []
+        final_markdown = self.final_answer_markdown
         return {
             "policy": self.policy,
-            "answer_markdown": self.answer_markdown,
+            "answer_markdown": final_markdown,
+            "source_answer_markdown": self.answer_markdown,
+            "final_answer_markdown": final_markdown,
             "confidence": self.confidence,
             "missing_info": self.missing_info,
+            "counts": self.action_counts,
             "claims": [r.to_dict() for r in kept],
             "removed": [r.to_dict() for r in removed],
         }
@@ -202,10 +243,13 @@ class VerificationReport:
         """Machine-readable record of the whole verification (for storage/telemetry)."""
         return {
             "policy": self.policy,
-            "answer_markdown": self.answer_markdown,
+            "answer_markdown": self.final_answer_markdown,
+            "source_answer_markdown": self.answer_markdown,
+            "final_answer_markdown": self.final_answer_markdown,
             "confidence": self.confidence,
             "missing_info": self.missing_info,
             "status_counts": self.statuses,
+            "counts": self.action_counts,
             "claims": [r.to_dict() for r in self.results],
         }
 
