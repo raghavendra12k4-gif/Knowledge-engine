@@ -125,7 +125,7 @@ export function mountLibrary(container) {
   duplicateOpen.addEventListener("click", async () => {
     if (pendingDuplicateDoc) {
       try {
-        openDocument(pendingDuplicateDoc.id);
+        openDocument(pendingDuplicateDoc);
       } catch (err) {
         showError(`Could not open document: ${err.message}`);
       }
@@ -197,8 +197,12 @@ export function mountLibrary(container) {
     activeSources.set(jobId, source);
   }
 
-  async function openDocument(id) {
-    window.location.hash = `#/document/${id}`;
+  async function openDocument(doc) {
+    if (doc.kind === "note") {
+      window.location.hash = `#/note/${doc.id}`;
+    } else {
+      window.location.hash = `#/document/${doc.id}`;
+    }
   }
 
   function renderDocuments(docs) {
@@ -208,6 +212,7 @@ export function mountLibrary(container) {
     for (const doc of docs) {
       const row = document.createElement("tr");
       row.dataset.doc = doc.id;
+      row.dataset.kind = doc.kind;
       const statusClass = STATUS_CLASSES[doc.status] || "status-queued";
       const label = STATUS_LABELS[doc.status] || doc.status;
 
@@ -240,7 +245,7 @@ export function mountLibrary(container) {
     const id = Number(btn.dataset.id);
     if (btn.classList.contains("btn-open")) {
       try {
-        openDocument(id);
+        openDocument({ id, kind: btn.closest("tr").dataset.kind });
       } catch (err) {
         showError(`Could not open document: ${err.message}`);
       }

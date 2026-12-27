@@ -142,7 +142,10 @@ export function mountSearch(container) {
 
       const title = document.createElement("a");
       title.className = "search-title";
-      title.href = `#/document/${result.document_id}`;
+      title.href =
+        result.kind === "note"
+          ? `#/note/${result.document_id}`
+          : `#/document/${result.document_id}`;
       title.textContent = result.title;
 
       const labels = document.createElement("span");
@@ -224,8 +227,12 @@ export function mountSearch(container) {
       footer.className = "search-result-footer";
       const open = document.createElement("a");
       open.className = "btn btn-link";
-      open.href = `#/document/${result.document_id}`;
-      open.textContent = "Open in viewer";
+      open.href =
+        result.kind === "note"
+          ? `#/note/${result.document_id}`
+          : `#/document/${result.document_id}`;
+      open.textContent =
+        result.kind === "note" ? "Open in note" : "Open in viewer";
       footer.appendChild(open);
       article.appendChild(footer);
 

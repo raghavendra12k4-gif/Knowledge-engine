@@ -1,0 +1,31 @@
+.viewer-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  margin: 8px 0 16px;
+}
+
+.viewer-comments {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-left: 12px;
+}
+
+.viewer-comment {
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--code-bg);
+  font-size: 13px;
+}
+
+.viewer-comment strong {
+  margin-right: 6px;
+}
+
+.viewer-comment.muted {
+  color: var(--text);
+  background: transparent;
+}

@@ -63,6 +63,14 @@ class Settings(BaseSettings):
         return self.data_dir / "pages"
 
     @property
+    def comments_dir(self) -> Path:
+        return self.data_dir / "comments"
+
+    @property
+    def notes_dir(self) -> Path:
+        return self.data_dir / "notes"
+
+    @property
     def ocr_cache_dir(self) -> Path:
         return self.data_dir / "ocr_cache"
 

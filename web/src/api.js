@@ -61,6 +61,46 @@ export const deleteDocument = (id) =>
     return res.json();
   });
 
+export const listNotes = (params = {}) => {
+  const qs = new URLSearchParams(params).toString();
+  return getJSON(`${BASE}/notes${qs ? `?${qs}` : ""}`);
+};
+
+export const createNote = (payload) => postJSON(`${BASE}/notes`, payload);
+
+export const getNote = (id) => getJSON(`${BASE}/notes/${id}`);
+
+export const updateNote = (id, payload) =>
+  fetch(`${BASE}/notes/${id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  }).then(async (res) => {
+    if (!res.ok) {
+      const detail = (await res.json().catch(() => ({}))).detail || res.statusText;
+      throw new Error(detail);
+    }
+    return res.json();
+  });
+
+export const deleteNote = (id) =>
+  fetch(`${BASE}/notes/${id}`, { method: "DELETE" }).then((res) => {
+    if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+    return res.json();
+  });
+
+export const getNoteBacklinks = (id) => getJSON(`${BASE}/notes/${id}/backlinks`);
+
+export const suggestNotes = (q, limit = 20) =>
+  getJSON(
+    `${BASE}/notes/suggest?q=${encodeURIComponent(q)}&limit=${encodeURIComponent(
+      limit
+    )}`
+  );
+
+export const getDailyNote = (date) =>
+  postJSON(`${BASE}/notes/daily`, date ? { date } : {});
+
 export const reprocessDocument = (id) =>
   postJSON(`${BASE}/documents/${id}/reprocess`, {});
 
@@ -159,3 +199,36 @@ export const ask = (question, conversationId, onEvent) => {
     }
   });
 };
+export const getDocxParagraphs = (id) =>
+  getJSON(`${BASE}/documents/${id}/docx/paragraphs`);
+
+export const updateDocxParagraphs = (id, paragraphs) =>
+  fetch(`${BASE}/documents/${id}/docx`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ paragraphs }),
+  }).then(async (res) => {
+    if (!res.ok) {
+      const detail = (await res.json().catch(() => ({}))).detail || res.statusText;
+      throw new Error(detail);
+    }
+    return res.json();
+  });
+
+export const getDocumentComments = (id) =>
+  getJSON(`${BASE}/documents/${id}/comments`);
+
+export const addDocumentComment = (id, payload) =>
+  postJSON(`${BASE}/documents/${id}/comments`, payload);
+
+export const clearDocumentComments = (id) =>
+  fetch(`${BASE}/documents/${id}/comments`, { method: "DELETE" }).then(
+    async (res) => {
+      if (!res.ok) {
+        const detail =
+          (await res.json().catch(() => ({}))).detail || res.statusText;
+        throw new Error(detail);
+      }
+      return res.json();
+    }
+  );

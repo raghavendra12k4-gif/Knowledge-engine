@@ -1,9 +1,14 @@
-﻿import {
+﻿import "./viewer.css";
+import {
+  addDocumentComment,
   correctChunk,
   getDocument,
   getDocumentChunks,
+  getDocumentComments,
+  getDocxParagraphs,
   getDocumentPages,
   pageImageUrl,
+  updateDocxParagraphs,
 } from "../api.js";
 
 export function mountViewer(container, docId, target = {}) {
@@ -13,7 +18,8 @@ export function mountViewer(container, docId, target = {}) {
         <a href="#/library" class="btn btn-link">← Back to Library</a>
         <h2 id="viewer-title">Loading…</h2>
         <p id="viewer-meta" class="viewer-meta"></p>
-        <p id="viewer-error" class="library-error" role="alert" hidden></p>
+<p id="viewer-error" class="library-error" role="alert" hidden></p>
+        <div id="viewer-tools" class="viewer-tools"></div>
       </div>
       <div class="viewer-body">
         <section class="viewer-pages" id="viewer-pages" aria-label="Page images"></section>
@@ -27,7 +33,8 @@ export function mountViewer(container, docId, target = {}) {
 
   const titleEl = container.querySelector("#viewer-title");
   const metaEl = container.querySelector("#viewer-meta");
-  const errorEl = container.querySelector("#viewer-error");
+const errorEl = container.querySelector("#viewer-error");
+  const toolsEl = container.querySelector("#viewer-tools");
   const pagesEl = container.querySelector("#viewer-pages");
   const chunksEl = container.querySelector("#viewer-chunks-list");
   let activeChunkId = null;
@@ -243,6 +250,116 @@ export function mountViewer(container, docId, target = {}) {
     }
   }
 
+  function renderTools(doc) {
+    toolsEl.innerHTML = "";
+    if (doc.kind === "docx") {
+      const button = document.createElement("button");
+      button.className = "btn btn-link";
+      button.textContent = "Edit paragraphs";
+      button.addEventListener("click", async () => {
+        try {
+          const data = await getDocxParagraphs(docId);
+          openParagraphsDialog(data.paragraphs);
+        } catch (err) {
+          showError(`Could not load DOCX: ${err.message}`);
+        }
+      });
+      toolsEl.appendChild(button);
+    }
+    const commentButton = document.createElement("button");
+    commentButton.className = "btn btn-link";
+    commentButton.textContent = "Add comment";
+    commentButton.addEventListener("click", async () => {
+      const page = Number(window.prompt("Page number:", "1") || "1");
+      const text = window.prompt("Comment text:");
+      if (!text) return;
+      try {
+        await addDocumentComment(docId, { page, text });
+        await renderComments(docId);
+      } catch (err) {
+        showError(`Could not add comment: ${err.message}`);
+      }
+    });
+    toolsEl.appendChild(commentButton);
+    const clear = document.createElement("button");
+    clear.className = "btn btn-link";
+    clear.textContent = "Clear comments";
+    clear.addEventListener("click", async () => {
+      if (!window.confirm("Clear all comments?")) return;
+      try {
+        await clearDocumentComments(docId);
+        await renderComments(docId);
+      } catch (err) {
+        showError(`Could not clear comments: ${err.message}`);
+      }
+    });
+    toolsEl.appendChild(clear);
+    const list = document.createElement("div");
+    list.className = "viewer-comments";
+    list.id = "viewer-comments";
+    toolsEl.appendChild(list);
+    renderComments(docId);
+  }
+
+  async function renderComments(docId) {
+    const list = container.querySelector("#viewer-comments");
+    if (!list) return;
+    try {
+      const data = await getDocumentComments(docId);
+      const comments = data.comments || [];
+      list.innerHTML = comments.length
+        ? comments
+            .map(
+              (comment) =>
+                `<div class="viewer-comment"><strong>Page ${comment.page}</strong> ${escapeHtml(
+                  comment.text
+                )}</div>`
+            )
+            .join("")
+        : '<span class="viewer-comment muted">No comments.</span>';
+    } catch (err) {
+      list.textContent = `Could not load comments: ${err.message}`;
+    }
+  }
+
+  function openParagraphsDialog(paragraphs) {
+    const dialog = document.createElement("dialog");
+    dialog.className = "document-dialog";
+    dialog.innerHTML = `
+      <form method="dialog" class="dialog-close"><button class="btn btn-link">Close</button></form>
+      <h3>Edit DOCX paragraphs</h3>
+      <p class="ask-hint">Editing replaces each paragraph's text. Saving re-runs extraction and indexing.</p>
+      <textarea id="paragraph-editor" class="note-content" rows="20" style="width:100%;font-family:var(--mono);"></textarea>
+      <div class="note-editor-tools" style="margin-top:8px;">
+        <button class="btn btn-primary" id="paragraph-save">Save & reprocess</button>
+        <span id="paragraph-status" class="note-save-status"></span>
+      </div>
+    `;
+    dialog.querySelector("textarea").value = paragraphs.join("\n\n");
+    dialog.querySelector("#paragraph-save").addEventListener("click", async () => {
+      const status = dialog.querySelector("#paragraph-status");
+      const save = dialog.querySelector("#paragraph-save");
+      const text = dialog.querySelector("textarea").value;
+      const paragraphs = text
+        .split(/\n\s*\n/)
+        .map((paragraph) => paragraph.trim())
+        .filter(Boolean);
+      save.disabled = true;
+      status.textContent = "Saving…";
+      try {
+        await updateDocxParagraphs(docId, paragraphs);
+        status.textContent = "Queued for reprocessing.";
+        dialog.close();
+        await load();
+      } catch (err) {
+        status.textContent = `Could not save: ${err.message}`;
+        save.disabled = false;
+      }
+    });
+    document.body.appendChild(dialog);
+    dialog.showModal();
+  }
+
   async function load() {
     try {
       const [doc, pagesRes, chunksRes] = await Promise.all([
@@ -254,6 +371,7 @@ export function mountViewer(container, docId, target = {}) {
       metaEl.textContent = `${doc.kind} · ${doc.status}${doc.error ? ` · ${doc.error}` : ""}`;
       const pages = pagesRes.pages || [];
       const chunks = chunksRes.chunks || [];
+      renderTools(doc);
       renderPages(doc, pages, targetPage, targetBbox);
       renderChunks(chunks, pages);
       if (targetChunk) {

@@ -8,7 +8,7 @@ from app.core.config import settings
 from app.core.db import connect, init_db
 from app.core.jobs import requeue_stale_jobs, run_worker
 from app.core.watchdog import start_watchdog
-from app.routers import chunks, documents, health, jobs, search
+from app.routers import chunks, documents, health, jobs, notes, search
 from app.routers.ask import router as ask_router
 from app.routers.conversations import router as conversations_router
 from app.services.indexing import handle_embedding_rebuild
@@ -21,6 +21,8 @@ async def lifespan(app: FastAPI):
         settings.originals_dir,
         settings.inbox_dir,
         settings.pages_dir,
+        settings.notes_dir,
+        settings.comments_dir,
         settings.vector_dir,
     ):
         d.mkdir(parents=True, exist_ok=True)
@@ -66,6 +68,7 @@ def create_app() -> FastAPI:
     app.include_router(documents.router, prefix="/api")
     app.include_router(chunks.router, prefix="/api")
     app.include_router(jobs.router, prefix="/api")
+    app.include_router(notes.router, prefix="/api")
     app.include_router(search.router, prefix="/api")
     app.include_router(ask_router, prefix="/api")
     app.include_router(conversations_router, prefix="/api")

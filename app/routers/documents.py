@@ -3,6 +3,7 @@ import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from pydantic import BaseModel, Field
 
 from app.core.config import settings
 from app.core.db import get_db
@@ -14,7 +15,9 @@ from app.services.documents import (
     list_documents,
     set_status,
 )
+from app.services.docx_edit import read_paragraphs, write_paragraphs
 from app.services.ingest import enqueue_ingest_job, ingest_file
+from app.services.pdf_comments import add_comment, clear_comments, list_comments
 
 router = APIRouter()
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
@@ -119,3 +122,77 @@ def reprocess_document(
     job_id = enqueue_ingest_job(db, doc_id, doc["file_hash"])
 
     return {"job_id": job_id, "document_id": doc_id}
+
+
+
+class DocxParagraphsRequest(BaseModel):
+    paragraphs: list[str] = Field(default_factory=list)
+
+
+class PdfCommentRequest(BaseModel):
+    page: int = Field(ge=1)
+    text: str = Field(min_length=1)
+    x: float = 60.0
+    y: float = 60.0
+
+
+@router.get("/documents/{doc_id}/docx/paragraphs")
+def get_docx_paragraphs(doc_id: int, db: sqlite3.Connection = Depends(get_db)):
+    doc = get_document(db, doc_id)
+    if doc is None or doc["kind"] != "docx":
+        raise HTTPException(status_code=404, detail="docx document not found")
+    path = Path(doc["path"])
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="original file not found")
+    return {"document_id": doc_id, "paragraphs": read_paragraphs(path)}
+
+
+@router.patch("/documents/{doc_id}/docx")
+def update_docx_paragraphs(
+    doc_id: int,
+    body: DocxParagraphsRequest,
+    db: sqlite3.Connection = Depends(get_db),
+):
+    doc = get_document(db, doc_id)
+    if doc is None or doc["kind"] != "docx":
+        raise HTTPException(status_code=404, detail="docx document not found")
+    path = Path(doc["path"])
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="original file not found")
+    write_paragraphs(path, body.paragraphs)
+
+    set_status(db, doc_id, "queued")
+    job_id = enqueue_ingest_job(db, doc_id, doc["file_hash"])
+    return {"job_id": job_id, "document_id": doc_id}
+
+
+@router.get("/documents/{doc_id}/comments")
+def list_document_comments(doc_id: int, db: sqlite3.Connection = Depends(get_db)):
+    doc = get_document(db, doc_id)
+    if doc is None:
+        raise HTTPException(status_code=404, detail="document not found")
+    return {"document_id": doc_id, "comments": list_comments(doc_id)}
+
+
+@router.post("/documents/{doc_id}/comments")
+def add_document_comment(
+    doc_id: int,
+    body: PdfCommentRequest,
+    db: sqlite3.Connection = Depends(get_db),
+):
+    doc = get_document(db, doc_id)
+    if doc is None:
+        raise HTTPException(status_code=404, detail="document not found")
+    comment = add_comment(
+        doc_id, page=body.page, text=body.text, x=body.x, y=body.y
+    )
+    return {"document_id": doc_id, "comment": comment}
+
+
+@router.delete("/documents/{doc_id}/comments")
+def clear_document_comments(doc_id: int, db: sqlite3.Connection = Depends(get_db)):
+    doc = get_document(db, doc_id)
+    if doc is None:
+        raise HTTPException(status_code=404, detail="document not found")
+    clear_comments(doc_id)
+    return {"deleted": True, "document_id": doc_id}

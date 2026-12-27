@@ -52,9 +52,83 @@ class ExtractionResult:
 def _pdf_page_blocks(page: pymupdf.Page) -> list[Block]:
     blocks: list[Block] = []
     page_no = page.number + 1
+
+    # Detect tables first so their cells are not flattened into paragraphs.
+    table_bboxes: list[tuple[float, float, float, float]] = []
+    try:
+        tables = page.find_tables()
+    except Exception:
+        tables = None
+    if tables is not None:
+        for table in getattr(tables, "tables", []) or []:
+            bbox = getattr(table, "bbox", None)
+            if bbox:
+                table_bboxes.append(tuple(float(v) for v in bbox))
+            try:
+                rows = table.extract()
+            except Exception:
+                rows = None
+            if not rows:
+                continue
+            # Normalize rows to strings.
+            norm_rows = []
+            for row in rows:
+                norm_rows.append(["" if c is None else re.sub(r"\s+", " ", str(c)).strip().replace("Class -", "Class") for c in row])
+            if not norm_rows:
+                continue
+            header = norm_rows[0]
+            md_lines = [" | ".join(header), " | ".join(["---"] * len(header))]
+            for row in norm_rows[1:]:
+                # pad row
+                padded = row + [""] * (len(header) - len(row))
+                md_lines.append(" | ".join(padded[: len(header)]))
+            # Also emit explicit cell-to-header mappings to aid retrieval.
+            mapping_lines = []
+            for row in norm_rows[1:]:
+                padded = row + [""] * (len(header) - len(row))
+                pairs = [
+                    f"{h}: {v}" for h, v in zip(header, padded[: len(header)]) if h or v
+                ]
+                if pairs:
+                    row_label = padded[0] if padded else ""
+                    if row_label and len(pairs) > 1:
+                        mapping_lines.append(f"{row_label} — " + "; ".join(pairs[1:]))
+                    else:
+                        mapping_lines.append("; ".join(pairs))
+            text = "\n".join(md_lines)
+            if mapping_lines:
+                text = text + "\n\n" + "\n".join(mapping_lines)
+            tbbox = bbox
+            blocks.append(
+                Block(
+                    text=text.strip(),
+                    heading_path="",
+                    locator={
+                        "type": "pdf",
+                        "page": page_no,
+                        "bbox": [float(v) * PDF_RENDER_DPI / 72.0 for v in tbbox] if tbbox else None,
+                    },
+                    page_start=page_no,
+                    page_end=page_no,
+                    kind="table",
+                )
+            )
+
+    def _inside_table(bx) -> bool:
+        if not bx or not table_bboxes:
+            return False
+        x0, y0, x1, y1 = (float(v) for v in bx)
+        cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+        for tx0, ty0, tx1, ty1 in table_bboxes:
+            if tx0 <= cx <= tx1 and ty0 <= cy <= ty1:
+                return True
+        return False
+
     raw = page.get_text("dict")
     for b in raw.get("blocks", []):
         if b.get("type") != 0:
+            continue
+        if _inside_table(b.get("bbox")):
             continue
         lines = b.get("lines", [])
         text_lines: list[str] = []
@@ -327,7 +401,39 @@ def extract_text(path: Path, *, document_id: int) -> ExtractionResult:
 
 def extract_docx(path: Path, *, document_id: int) -> ExtractionResult:
     doc = Document(str(path))
-    paragraphs = [p.text or "" for p in doc.paragraphs]
+    paragraphs: list[str] = []
+    for block in doc.element.body.iterchildren():
+        if block.tag.endswith("}p"):
+            # find corresponding paragraph
+            for p in doc.paragraphs:
+                if p._p is block:
+                    paragraphs.append(p.text or "")
+                    break
+        elif block.tag.endswith("}tbl"):
+            # find table
+            for t in doc.tables:
+                if t._tbl is block:
+                    rows = [[re.sub(r"\s+", " ", c.text).strip().replace("Class -", "Class") for c in row.cells] for row in t.rows]
+                    if not rows:
+                        break
+                    header = rows[0]
+                    md = [" | ".join(header), " | ".join(["---"] * len(header))]
+                    mappings = []
+                    for row in rows[1:]:
+                        padded = row + [""] * (len(header) - len(row))
+                        md.append(" | ".join(padded[: len(header)]))
+                        pairs = [f"{h}: {v}" for h, v in zip(header, padded[: len(header)]) if h or v]
+                        if pairs:
+                            row_label = padded[0] if padded else ""
+                            if row_label and len(pairs) > 1:
+                                mappings.append(f"{row_label} — " + "; ".join(pairs[1:]))
+                            else:
+                                mappings.append("; ".join(pairs))
+                    table_text = "\n".join(md)
+                    if mappings:
+                        table_text += "\n\n" + "\n".join(mappings)
+                    paragraphs.append(table_text)
+                    break
     if not any(p.strip() for p in paragraphs):
         return ExtractionResult(chunks=[], status="needs_review")
     chunks = chunk_docx_paragraphs(paragraphs, document_id=document_id)
@@ -378,6 +484,46 @@ def _pptx_slide_texts(path: Path) -> list[str]:
             root = ET.fromstring(zf.read(slide_name))
             parts = [node.text for node in root.iter() if node.tag.endswith("}t") and node.text]
             text = "\n".join(parts).strip()
+            # Preserve PPTX table structure (cell-to-header) when present.
+            table_blocks: list[str] = []
+            for tbl in root.iter():
+                if not tbl.tag.endswith("}tbl"):
+                    continue
+                rows: list[list[str]] = []
+                for tr in tbl:
+                    if not tr.tag.endswith("}tr"):
+                        continue
+                    cells = []
+                    for tc in tr:
+                        if not tc.tag.endswith("}tc"):
+                            continue
+                    cell_text = re.sub(r"\s+", " ", " ".join(
+                        node.text for node in tc.iter() if node.tag.endswith("}t") and node.text
+                    )).strip().replace("Class -", "Class")
+                    cells.append(cell_text)
+                    if cells:
+                        rows.append(cells)
+                if not rows:
+                    continue
+                header = rows[0]
+                md = [" | ".join(header), " | ".join(["---"] * len(header))]
+                mappings = []
+                for row in rows[1:]:
+                    padded = row + [""] * (len(header) - len(row))
+                    md.append(" | ".join(padded[: len(header)]))
+                pairs = [f"{h}: {v}" for h, v in zip(header, padded[: len(header)]) if h or v]
+                if pairs:
+                    row_label = padded[0] if padded else ""
+                    if row_label and len(pairs) > 1:
+                        mappings.append(f"{row_label} — " + "; ".join(pairs[1:]))
+                    else:
+                        mappings.append("; ".join(pairs))
+                ttext = "\n".join(md)
+                if mappings:
+                    ttext += "\n\n" + "\n".join(mappings)
+                table_blocks.append(ttext)
+            if table_blocks:
+                text = (text + "\n\n" + "\n\n".join(table_blocks)).strip()
             if text:
                 text_by_slide.append(text)
         return text_by_slide

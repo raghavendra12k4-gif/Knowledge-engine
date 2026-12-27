@@ -6,6 +6,7 @@ import { mountViewer } from "./screens/viewer.js";
 import { mountReview } from "./screens/review.js";
 import { mountSearch } from "./screens/search.js";
 import { mountAsk } from "./screens/ask.js";
+import { mountNotes, mountNoteEditor } from "./screens/notes.js";
 
 const app = document.getElementById("app");
 let currentMount = null;
@@ -18,6 +19,7 @@ function renderHome() {
       <nav class="home-nav">
         <a href="#/library" class="btn btn-primary">Go to Library</a>
         <a href="#/search" class="btn btn-link">Search</a>
+        <a href="#/notes" class="btn btn-link">Notes</a>
         <a href="#/review" class="btn btn-link">Review flagged OCR</a>
         <a href="#/ask" class="btn btn-link">Ask</a>
       </nav>
@@ -50,8 +52,13 @@ function unmountCurrent() {
 function navigate(path) {
   unmountCurrent();
   const docMatch = (path || "").match(/^#\/document\/(\d+)(\?[^#]*)?$/);
+  const noteMatch = (path || "").match(/^#\/note\/(\d+)(\?[^#]*)?$/);
   if (path === "#/library") {
     currentMount = mountLibrary(app);
+  } else if (path === "#/notes") {
+    currentMount = mountNotes(app);
+  } else if (noteMatch) {
+    currentMount = mountNoteEditor(app, Number(noteMatch[1]));
   } else if (path === "#/review") {
     currentMount = mountReview(app);
   } else if (path === "#/search") {
