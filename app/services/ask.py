@@ -249,7 +249,7 @@ def _run_turn(
 
         # 5. Abstention: refuse to answer when evidence is missing or weak.
         decision: AbstentionDecision = should_abstain(
-            ctx.sources, query=question
+            ctx.sources, query=ctx.rewritten_query or question
         )
         if decision.abstain:
             assistant_message = conversation_service.save_assistant_message(

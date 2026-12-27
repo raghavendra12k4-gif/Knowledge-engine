@@ -402,13 +402,6 @@ def _lexical_support(claim_text: str, source_text: str) -> tuple[float, bool]:
         return 0.0, _has_contradiction(claim_tokens, source_tokens)
     coverage = len(claim_tokens & source_tokens) / len(claim_tokens)
     contradiction = _has_contradiction(claim_tokens, source_tokens)
-
-    # Negation mismatch: if only one side contains a negation, the claim is
-    # contradicted (e.g. "X is not stable" vs "X is stable").
-    best_src = _best_sentence(claim_text, source_text)
-    if _has_negation(claim_text) != _has_negation(best_src):
-        contradiction = True
-
     return coverage, contradiction
 
 
@@ -465,6 +458,21 @@ def _verify_claim(
     supports = [_lexical_support(claim_text, text) for text in texts]
     coverage = max(support[0] for support in supports)
     contradiction = any(support[1] for support in supports)
+
+    # Negation mismatch: pick the single best sentence across all cited sources,
+    # then check negation once (so one unrelated source can't flip the verdict).
+    claim_tokens = _content_tokens(claim_text)
+    best_src = ""
+    best_overlap = -1
+    for text in texts:
+        for sent in _sentence_split(text):
+            sent_tokens = _content_tokens(sent)
+            overlap = len(claim_tokens & sent_tokens)
+            if overlap > best_overlap:
+                best_overlap = overlap
+                best_src = sent
+    if best_src and _has_negation(claim_text) != _has_negation(best_src):
+        contradiction = True
 
     if contradiction:
         status = VerificationStatus.UNSUPPORTED

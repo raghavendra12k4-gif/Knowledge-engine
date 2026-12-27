@@ -1,6 +1,7 @@
 """A5 shared-infrastructure tests: tracing, prompt-injection protection, error handling."""
 
 import json
+import re
 import time
 
 import pytest
@@ -46,8 +47,10 @@ class _FakeLLM:
             raise self.fail_with("simulated provider failure")
         text = "\n".join(m.get("content", "") for m in messages)
         if system and system.startswith("You rewrite"):
+            match = re.search(r"Follow-up question:\s*\n(.+)", text)
+            query = match.group(1).strip() if match else text[-120:]
             return LLMResponse(
-                text=json.dumps({"query": "standalone rewrite of: " + text[-120:]}),
+                text=json.dumps({"query": query}),
                 provider="fake",
                 model="fake",
             )
