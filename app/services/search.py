@@ -113,6 +113,7 @@ def _fetch_fts(
     kind: str | None,
     tag: str | None,
     date: str | None,
+    document_id: int | None = None,
 ) -> list[sqlite3.Row]:
     filters: list[str] = []
     params: list[Any] = [_HL_START, _HL_END, match]
@@ -127,6 +128,9 @@ def _fetch_fts(
     if date is not None:
         filters.append("date(d.created_at) = ?")
         params.append(date)
+    if document_id is not None:
+        filters.append("d.id = ?")
+        params.append(document_id)
     where = f"AND {' AND '.join(filters)}" if filters else ""
     params.append(limit)
     return conn.execute(
@@ -179,8 +183,15 @@ def _load_chunks(
 
 
 def _matches_filters(
-    doc: sqlite3.Row, *, kind: str | None, tag: str | None, date: str | None
+    doc: sqlite3.Row,
+    *,
+    kind: str | None,
+    tag: str | None,
+    date: str | None,
+    document_id: int | None = None,
 ) -> bool:
+    if document_id is not None and int(doc["id"]) != document_id:
+        return False
     if kind is not None and doc["kind"] != kind:
         return False
     if date is not None and (doc["created_at"] or "")[:10] != date:
@@ -253,13 +264,14 @@ def _matching_document_ids(
     kind: str | None,
     tag: str | None,
     date: str | None,
+    document_id: int | None = None,
 ) -> list[int] | None:
     """Return document IDs matching the filters, or None when no filter applies.
 
     Used to push document-level metadata filters into vector retrieval so the
     top-k is computed among matching documents rather than globally.
     """
-    if kind is None and tag is None and date is None:
+    if kind is None and tag is None and date is None and document_id is None:
         return None
     sql = "SELECT id FROM documents WHERE 1=1"
     params: list[Any] = []
@@ -272,6 +284,9 @@ def _matching_document_ids(
     if date is not None:
         sql += " AND date(created_at) = ?"
         params.append(date)
+    if document_id is not None:
+        sql += " AND id = ?"
+        params.append(document_id)
     rows = conn.execute(sql, params).fetchall()
     return [int(row["id"]) for row in rows]
 
@@ -285,6 +300,7 @@ def search(
     kind: str | None = None,
     tag: str | None = None,
     date: str | None = None,
+    document_id: int | None = None,
     embedder: Embedder | None = None,
     vector_store: VectorStore | None = None,
 ) -> dict:
@@ -310,6 +326,7 @@ def search(
                     kind=kind,
                     tag=tag,
                     date=date,
+                    document_id=document_id,
                 ),
                 start=1,
             ):
@@ -322,7 +339,9 @@ def search(
     # Push document-level metadata filters into vector retrieval so the top-k
     # is computed among matching documents rather than globally (post-filtering
     # alone can drop a relevant document that ranks beyond the candidate cap).
-    matching_doc_ids = _matching_document_ids(conn, kind=kind, tag=tag, date=date)
+    matching_doc_ids = _matching_document_ids(
+        conn, kind=kind, tag=tag, date=date, document_id=document_id
+    )
 
     vector_hits: dict[int, dict] = {}
     if mode in {"hybrid", "semantic"} and vector_store.count() > 0:
@@ -350,7 +369,7 @@ def search(
     for chunk_id, chunk in chunks.items():
         doc = docs.get(chunk["document_id"])
         if doc is None or not _matches_filters(
-            doc, kind=kind, tag=tag, date=date
+            doc, kind=kind, tag=tag, date=date, document_id=document_id
         ):
             continue
         fts = fts_hits.get(chunk_id)

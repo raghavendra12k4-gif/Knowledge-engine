@@ -435,6 +435,7 @@ def _table_search_results(
     query: str,
     *,
     limit: int = 20,
+    document_id: int | None = None,
 ) -> tuple[list[dict], dict[str, Any] | None]:
     """Table-aware retrieval: resolve exact row-label + column-header cells.
 
@@ -442,7 +443,7 @@ def _table_search_results(
     high score so the reranker/selection keeps structured evidence ahead of
     semantic chunks when an exact cell match exists.
     """
-    result = retrieve_cells(conn, query, limit=limit)
+    result = retrieve_cells(conn, query, limit=limit, document_id=document_id)
     candidates = [_cell_to_candidate(m) for m in result.matches]
     if not result.matches:
         return [], None
@@ -483,13 +484,21 @@ def build_rag_context(
         candidate_limit = max(max_sources * DEFAULT_CANDIDATE_MULTIPLIER, max_sources)
 
     # 1. Structured table retrieval (exact cell matches).
+    document_id = search_kwargs.pop("document_id", None)
     table_candidates, table_ambiguity = _table_search_results(
-        conn, rewritten, limit=candidate_limit
+        conn,
+        rewritten,
+        limit=candidate_limit,
+        document_id=document_id,
     )
 
     # 2. Hybrid semantic search over chunks.
     chunk_candidates = search(
-        conn, rewritten, limit=candidate_limit, **search_kwargs
+        conn,
+        rewritten,
+        limit=candidate_limit,
+        document_id=document_id,
+        **search_kwargs,
     )["results"]
 
     # 3. Rank each group independently so an exact structured match cannot be

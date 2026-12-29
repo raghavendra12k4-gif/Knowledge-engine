@@ -177,9 +177,10 @@ class Table:
         grid = self.expanded_rows()
         if not grid:
             return ""
-        header_rows = max(1, min(self.header_rows, len(grid)))
+        header_rows = max(0, min(self.header_rows, len(grid)))
         lines = [" | ".join(row) for row in grid[:header_rows]]
-        lines.append(" | ".join(["---"] * len(grid[0])))
+        if header_rows:
+            lines.append(" | ".join(["---"] * len(grid[0])))
         lines.extend(" | ".join(row) for row in grid[header_rows:])
 
         headers = self._column_headers(grid)
@@ -208,6 +209,9 @@ class Table:
             "header_rows": self.header_rows,
             "row_count": self.row_count,
             "column_count": self.column_count,
+            "raw_rows": self.raw_rows,
+            "warnings": self.warnings,
+            "flagged": self.flagged,
         }
         if include_rows:
             data["rows"] = self.expanded_rows()
@@ -315,8 +319,8 @@ def store_tables(conn: sqlite3.Connection, *, document_id: int, tables: list[Tab
         cur = conn.execute(
             """INSERT INTO document_tables
                (document_id, page_number, table_index, title, locator, header_rows,
-                row_count, column_count, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                row_count, column_count, raw_rows, warnings, flagged, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 document_id,
                 table.page_number or 0,
@@ -326,6 +330,9 @@ def store_tables(conn: sqlite3.Connection, *, document_id: int, tables: list[Tab
                 table.header_rows,
                 table.row_count,
                 table.column_count,
+                json.dumps(table.raw_rows, ensure_ascii=False),
+                json.dumps(table.warnings, ensure_ascii=False),
+                int(table.flagged),
                 now,
             ),
         )
@@ -379,6 +386,9 @@ def _row_to_table(row: sqlite3.Row, cells: list[sqlite3.Row]) -> Table:
         header_rows=row["header_rows"],
         id=row["id"],
         document_id=row["document_id"],
+        raw_rows=_json_list(row["raw_rows"]),
+        warnings=_json_list(row["warnings"]),
+        flagged=bool(row["flagged"]),
     )
     table.cells = [
         TableCell(
@@ -408,10 +418,21 @@ def _load_cells(conn: sqlite3.Connection, table_id: int) -> list[sqlite3.Row]:
     ).fetchall()
 
 
+def _json_list(value: Any) -> list:
+    if not value:
+        return []
+    try:
+        parsed = json.loads(value)
+    except (TypeError, json.JSONDecodeError):
+        return []
+    return parsed if isinstance(parsed, list) else []
+
+
 def list_tables_for_document(conn: sqlite3.Connection, document_id: int) -> list[dict]:
     rows = conn.execute(
         """SELECT id, document_id, page_number, table_index, title, locator,
-                  header_rows, row_count, column_count, created_at
+                  header_rows, row_count, column_count, raw_rows, warnings,
+                  flagged, created_at
            FROM document_tables WHERE document_id = ?
            ORDER BY COALESCE(page_number, 0), table_index""",
         (document_id,),
@@ -435,6 +456,9 @@ def list_tables_for_document(conn: sqlite3.Connection, document_id: int) -> list
                 "header_rows": row["header_rows"],
                 "row_count": row["row_count"],
                 "column_count": row["column_count"],
+                "raw_rows": _json_list(row["raw_rows"]),
+                "warnings": _json_list(row["warnings"]),
+                "flagged": bool(row["flagged"]),
                 "cell_count": len(_load_cells(conn, row["id"])),
             }
         )

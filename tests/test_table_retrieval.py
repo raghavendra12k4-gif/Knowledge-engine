@@ -1,6 +1,7 @@
 """Tests for structured table retrieval (table_retrieval)."""
 
 import time
+from pathlib import Path
 
 import pymupdf
 from docx import Document
@@ -9,8 +10,12 @@ from pptx.util import Inches
 
 from app.core.db import connect, run_migrations
 from app.services.abstention import should_abstain
+from app.services.extract import _pdf_page_blocks
 from app.services.rag import build_rag_context, render_context
-from app.services.table_retrieval import retrieve_cells
+from app.services.table_retrieval import (
+    parse_table_query_intent,
+    retrieve_cells,
+)
 from app.services.tables import Table, TableCell, store_tables
 
 
@@ -360,6 +365,96 @@ def test_get_cell_value():
         assert get_cell_value(conn, table_id, 99, 99) is None
     finally:
         conn.close()
+
+
+def test_reference_pdf_extracts_hierarchical_headers_and_original_grid():
+    path = Path(__file__).parent / "fixtures" / "School Fee Details 26-27.pdf"
+    with pymupdf.open(path) as document:
+        assert document.page_count == 2
+        page1_tables = _pdf_page_blocks(document[0])[1]
+        page2_tables = _pdf_page_blocks(document[1])[1]
+
+    assert len(page1_tables) == 1
+    tuition = page1_tables[0]
+    assert tuition.title == "TUITION FEE DETAILS"
+    assert tuition.header_rows == 1
+    assert tuition.raw_rows[0][0] == "TUITION FEE DETAILS"
+    assert tuition.expanded_rows()[0][3] == "Class VI to VIII"
+
+    assert len(page2_tables) == 2
+    transport_schedule = page2_tables[0]
+    assert transport_schedule.header_rows == 2
+    assert transport_schedule.expanded_rows()[0][3] == "10< TO"
+    assert transport_schedule.expanded_rows()[1][3] == "15 KM"
+    assert len(transport_schedule.raw_rows) == 10
+
+    distance_schedule = page2_tables[1]
+    assert distance_schedule.title == "TRANSPORT FEE DETAILS 2026-27"
+    assert distance_schedule.header_rows == 0
+    assert len(distance_schedule.raw_rows) == 10
+
+
+def test_reference_pdf_structured_queries():
+    path = Path(__file__).parent / "fixtures" / "School Fee Details 26-27.pdf"
+    conn = _conn()
+    try:
+        with pymupdf.open(path) as document:
+            tables = []
+            for page in document:
+                tables.extend(_pdf_page_blocks(page)[1])
+            table_ids = store_tables(conn, document_id=1, tables=tables)
+            conn.commit()
+
+        annual = retrieve_cells(conn, "Annual tuition for Class VI-VIII")
+        assert annual.best is not None
+        assert annual.best.value == "32400"
+        assert annual.best.column_header == "Class VI to VIII"
+
+        nursery = retrieve_cells(conn, "First-year Nursery tuition")
+        assert nursery.best is not None
+        assert nursery.best.value == "23000"
+        assert nursery.best.column_header == "Nursery To KG-II"
+
+        deadline = retrieve_cells(conn, "Second installment deadline")
+        assert deadline.best is not None
+        assert "10th July" in deadline.best.row_label
+
+        twelve_km = retrieve_cells(conn, "Transport for 12 km annually")
+        assert twelve_km.best is not None
+        assert twelve_km.best.value in {"18000", "18000 PER YEAR"}
+
+        eight_km = retrieve_cells(conn, "Transport for 8 km annually")
+        assert eight_km.best is not None
+        assert eight_km.best.value in {"16000", "16000 PER YEAR"}
+
+        assert table_ids
+    finally:
+        conn.close()
+
+
+def test_reference_pdf_keeps_admission_and_late_fine_as_page_text():
+    path = Path(__file__).parent / "fixtures" / "School Fee Details 26-27.pdf"
+    with pymupdf.open(path) as document:
+        page_text = "\n".join(page.get_text("text") for page in document)
+
+    assert "Admission Fees" in page_text
+    assert "10000/-" in page_text
+    assert "Fine for Rs. 10/- per day (School Fees)" in page_text
+
+
+def test_table_query_intent_normalizes_ordinals_ranges_and_annuals():
+    deadline = parse_table_query_intent("What is the second installment deadline?")
+    assert deadline.kind == "deadline"
+    assert "2nd" in deadline.normalized_query
+
+    distance = parse_table_query_intent("What is the annual transport fee for 12 km?")
+    assert distance.kind == "range"
+    assert distance.range_number == 12
+    assert distance.annual
+
+    total = parse_table_query_intent("Annual tuition for Class VI-VIII")
+    assert total.kind == "annual_total"
+    assert total.aggregate
 
 
 # --- end-to-end via API uploads ---

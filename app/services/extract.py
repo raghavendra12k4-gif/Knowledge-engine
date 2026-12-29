@@ -5,12 +5,14 @@ CPU/PyMuPDF work is synchronous; call via asyncio.to_thread from handlers.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import pymupdf
 from docx import Document
@@ -61,25 +63,12 @@ class ExtractionResult:
     ocr_mean_confidence: float | None = None  # mean OCR confidence across OCR'd pages
 
 
-def _trim_empty_grid(rows: list[list[str]]) -> list[list[str]]:
-    """Drop fully empty columns and leading/trailing empty rows.
-
-    Line-based PDF detection can introduce spacer columns between real ones;
-    this keeps the persisted table grid aligned with its visible columns.
-    """
+def _normalize_pdf_grid(rows: list[list[str]]) -> list[list[str]]:
+    """Pad ragged PDF rows without dropping blank rows or columns."""
     if not rows:
         return []
     width = max(len(row) for row in rows)
-    padded = [row + [""] * (width - len(row)) for row in rows]
-    keep_columns = [c for c in range(width) if any(row[c] for row in padded)]
-    if not keep_columns:
-        return []
-    trimmed = [row for row in padded if any(row)]
-    while trimmed and not any(trimmed[0]):
-        trimmed.pop(0)
-    while trimmed and not any(trimmed[-1]):
-        trimmed.pop()
-    return [[row[c] for c in keep_columns] for row in trimmed]
+    return [row + [""] * (width - len(row)) for row in rows]
 
 
 def _pdf_table_to_table(
@@ -88,26 +77,116 @@ def _pdf_table_to_table(
     page_no: int,
     bbox: list[float] | None,
     table_index: int,
+    pymupdf_table: Any | None = None,
 ) -> Table | None:
     if not rows:
         return None
     raw_rows = [list(row) for row in rows]
-    header = rows[0]
-    ncols = len(header)
+    original_ncols = len(rows[0])
+    keep_columns = [
+        column_index
+        for column_index in range(original_ncols)
+        if any(str(row[column_index]).strip() for row in rows)
+    ]
+    if not keep_columns:
+        keep_columns = list(range(original_ncols))
+    ncols = len(keep_columns)
     if ncols == 0:
         return None
-    grid = []
-    for row in rows:
-        padded = row + [""] * (ncols - len(row))
-        grid.append(padded[:ncols])
+    grid = [
+        [row[column_index] if column_index < len(row) else "" for column_index in keep_columns]
+        for row in rows
+    ]
+    raw_row_rects: list[list[Any]] = []
+    if pymupdf_table is not None:
+        try:
+            raw_row_rects = [
+                [list(rect) if rect is not None else None for rect in row.cells]
+                for row in getattr(pymupdf_table, "rows", [])
+            ]
+        except Exception:
+            raw_row_rects = []
+
+    title_row = 0
+    title = ""
+    title_row_is_merged = False
+    if raw_row_rects and len(raw_row_rects) > 0:
+        rects = raw_row_rects[0]
+        nonempty_rect_indices = [
+            index for index, rect in enumerate(rects) if rect is not None
+        ]
+        first_row_values = [value for value in grid[0] if value]
+        title_row_is_merged = (
+            len(nonempty_rect_indices) == 1
+            or (len(rects) > 1 and rects[0] is not None and rects[1] is None)
+        )
+        if len(first_row_values) == 1:
+            title = first_row_values[0]
+    elif len([value for value in grid[0] if value]) == 1:
+        title = next(value for value in grid[0] if value)
+
+    header_rows = 0
+    header_candidates: list[int] = []
+    start_row = 1 if title else 0
+    for row_index in range(start_row, min(start_row + 3, len(grid))):
+        row = grid[row_index]
+        nonempty = [str(value).strip() for value in row if str(value).strip()]
+        lowered = " ".join(nonempty).lower()
+        has_numeric_only = bool(nonempty) and all(
+            re.fullmatch(r"[₹$€]?[\d,.]+(?:\s*(?:/-|per\s+(?:year|month|day)))?", value, flags=re.I)
+            for value in nonempty
+        )
+        numeric_values = sum(
+            bool(re.fullmatch(r"[₹$€]?[\d,.]+(?:\s*(?:/-|per\s+(?:year|month|day)))?", value, flags=re.I))
+            for value in nonempty
+        )
+        looks_like_data = any(
+            marker in lowered
+            for marker in ("installment", "total", "annual", "per year", "distance")
+        )
+        if (
+            len(nonempty) >= 2
+            and not has_numeric_only
+            and not looks_like_data
+            and not (
+                numeric_values >= 2
+                and not any(marker in lowered for marker in ("km", "class", "nursery", "particular", "distance"))
+            )
+        ):
+            header_candidates.append(row_index)
+        else:
+            break
+    if header_candidates:
+        header_rows = len(header_candidates)
+
+    # Reference PDF title rows are merged across the table.  A title-only
+    # leading row is metadata, not a header, and must not be mapped as a data
+    # row or as a column header.
+    logical_start = 1 if title and title_row_is_merged else start_row
+    if logical_start == 0:
+        logical_start = start_row
+
+    logical_rows: list[tuple[int, list[str]]] = []
+    for row_index in range(logical_start, len(grid)):
+        row = grid[row_index]
+        if not any(str(value).strip() for value in row):
+            continue
+        logical_rows.append((row_index, row))
+
+    if header_rows:
+        header_rows = min(header_rows, len(logical_rows))
+
     # Detect uncertainty.
     warnings: list[str] = []
     flagged = False
     if any(len(row) != ncols for row in rows):
         warnings.append("ragged rows detected")
         flagged = True
-    if not any(str(c).strip() for c in header):
-        warnings.append("empty header row")
+    if title and not title_row_is_merged:
+        warnings.append("leading title row is not visibly merged")
+        flagged = True
+    if not header_rows and logical_rows:
+        warnings.append("no reliable header row detected")
         flagged = True
     empty_cells = sum(1 for row in rows for c in row if not str(c).strip())
     total_cells = sum(len(row) for row in rows)
@@ -119,26 +198,66 @@ def _pdf_table_to_table(
         "page": page_no,
         "bbox": [float(v) * PDF_RENDER_DPI / 72.0 for v in bbox] if bbox else None,
     }
-    cells = [
-        TableCell(
-            value=value,
-            row_index=row_index,
-            column_index=column_index,
-            row_label=None if row_index == 0 else grid[row_index][0],
-            column_header=header[column_index] if column_index < len(header) else "",
-            is_header=row_index == 0,
-            header_level=1 if row_index == 0 else 0,
-        )
-        for row_index, row in enumerate(grid)
-        for column_index, value in enumerate(row)
-    ]
+    logical_grid = [row for _, row in logical_rows]
+    header_height = min(header_rows, len(logical_grid))
+    cells: list[TableCell] = []
+    for logical_row_index, (_, row) in enumerate(logical_rows):
+        is_header = logical_row_index < header_height
+        row_rects = raw_row_rects[
+            logical_rows[logical_row_index][0]
+        ] if logical_rows[logical_row_index][0] < len(raw_row_rects) else []
+        for column_index, value in enumerate(row):
+            original_column_index = keep_columns[column_index]
+            rect = (
+                row_rects[original_column_index]
+                if original_column_index < len(row_rects)
+                else None
+            )
+            col_span = 1
+            if rect is not None:
+                probe = column_index + 1
+                while (
+                    probe < ncols
+                    and keep_columns[probe] < len(row_rects)
+                    and row_rects[keep_columns[probe]] is None
+                    and not str(row[probe]).strip()
+                ):
+                    col_span += 1
+                    probe += 1
+            header_parts = [
+                logical_grid[h][column_index]
+                for h in range(header_height)
+                if column_index < len(logical_grid[h]) and logical_grid[h][column_index]
+            ]
+            row_label = (
+                None
+                if is_header
+                else (row[0] if row else "")
+            )
+            cells.append(
+                TableCell(
+                    value=value,
+                    row_index=logical_row_index,
+                    column_index=column_index,
+                    row_label=row_label,
+                    column_header=" > ".join(header_parts) or None,
+                    is_header=is_header,
+                    header_level=logical_row_index + 1 if is_header else 0,
+                    col_span=col_span,
+                    bbox=(
+                        json.dumps([float(v) for v in rect], ensure_ascii=False)
+                        if rect is not None
+                        else None
+                    ),
+                )
+            )
     return Table(
         cells=cells,
         page_number=page_no,
         table_index=table_index,
-        title=None,
+        title=title or None,
         locator=locator,
-        header_rows=1,
+        header_rows=header_rows,
         warnings=warnings,
         flagged=flagged,
         raw_rows=raw_rows,
@@ -177,43 +296,25 @@ def _pdf_page_blocks(page: pymupdf.Page) -> tuple[list[Block], list[Table]]:
                         for c in row
                     ]
                 )
-            norm_rows = _trim_empty_grid(norm_rows)
+            norm_rows = _normalize_pdf_grid(norm_rows)
             if not norm_rows:
                 continue
             # Only suppress original text blocks when extraction succeeded.
             if bbox:
                 table_bboxes.append(tuple(float(v) for v in bbox))
-            header = norm_rows[0]
-            md_lines = [" | ".join(header), " | ".join(["---"] * len(header))]
-            for row in norm_rows[1:]:
-                # pad row
-                padded = row + [""] * (len(header) - len(row))
-                md_lines.append(" | ".join(padded[: len(header)]))
-            # Also emit explicit cell-to-header mappings to aid retrieval.
-            mapping_lines = []
-            for row in norm_rows[1:]:
-                padded = row + [""] * (len(header) - len(row))
-                pairs = [
-                    f"{h}: {v}" for h, v in zip(header, padded[: len(header)]) if h or v
-                ]
-                if pairs:
-                    row_label = padded[0] if padded else ""
-                    if row_label and len(pairs) > 1:
-                        mapping_lines.append(f"{row_label} — " + "; ".join(pairs[1:]))
-                    else:
-                        mapping_lines.append("; ".join(pairs))
-            text = "\n".join(md_lines)
-            if mapping_lines:
-                text = text + "\n\n" + "\n".join(mapping_lines)
             structured = _pdf_table_to_table(
                 norm_rows,
                 page_no=page_no,
                 bbox=bbox,
                 table_index=page_table_index,
+                pymupdf_table=table,
             )
             if structured is not None:
                 tables.append(structured)
                 page_table_index += 1
+                text = structured.to_markdown()
+            else:
+                text = ""
             tbbox = bbox
             blocks.append(
                 Block(
