@@ -123,15 +123,26 @@ export const uploadDocument = (file) => {
   });
 };
 
+function dispatchSSEEvent(data, onEvent) {
+  const eventLine = data.split("\n").find((l) => l.startsWith("data: "));
+  if (!eventLine) return;
+
+  let event;
+  try {
+    event = JSON.parse(eventLine.slice("data: ".length));
+  } catch {
+    onEvent({ type: "raw", data: eventLine.slice("data: ".length) });
+    return;
+  }
+
+  // Invoke the callback outside the parse try/catch so frontend exceptions
+  // are not mistaken for malformed JSON.
+  onEvent(event);
+}
+
 export const subscribeJobEvents = (jobId, onEvent) => {
   const es = new EventSource(`${BASE}/jobs/${jobId}/events`);
-  const handler = (e) => {
-    try {
-      onEvent(JSON.parse(e.data));
-    } catch {
-      onEvent(e.data);
-    }
-  };
+  const handler = (e) => dispatchSSEEvent(e.data, onEvent);
   for (const name of ["state", "started", "progress", "completed", "failed"]) {
     es.addEventListener(name, handler);
   }
@@ -184,22 +195,11 @@ export const ask = (question, conversationId, onEvent) => {
       for (const line of lines) {
         const eventLine = line.split("\n").find((l) => l.startsWith("data: "));
         if (!eventLine) continue;
-        try {
-          onEvent(JSON.parse(eventLine.slice("data: ".length)));
-        } catch {
-          onEvent({ type: "raw", data: eventLine.slice("data: ".length) });
-        }
+        dispatchSSEEvent(eventLine, onEvent);
       }
     }
     if (buffer.trim()) {
-      const eventLine = buffer.split("\n").find((l) => l.startsWith("data: "));
-      if (eventLine) {
-        try {
-          onEvent(JSON.parse(eventLine.slice("data: ".length)));
-        } catch {
-          onEvent({ type: "raw", data: eventLine.slice("data: ".length) });
-        }
-      }
+      dispatchSSEEvent(buffer, onEvent);
     }
   });
 };

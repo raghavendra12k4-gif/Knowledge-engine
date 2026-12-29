@@ -61,8 +61,11 @@ export function createSourceDrawer(container, { onOpenDocument } = {}) {
         onOpenDocument({
           document_id: source.document_id,
           page: source.page_start != null ? source.page_start : loc.page,
-          bbox: loc.bbox,
+          bbox: loc.bbox || source.bbox,
           chunk_id: source.chunk_id,
+          table_id: source.table_id != null ? source.table_id : loc.table_id,
+          row_index: source.row_index != null ? source.row_index : loc.row_index,
+          column_index: source.column_index != null ? source.column_index : loc.column_index,
         });
       }
     });

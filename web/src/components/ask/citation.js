@@ -8,6 +8,19 @@ export function escapeHtml(text) {
 // Supports the locator types from the spec: pdf, image, docx, note, web.
 export function sourceLocationText(source) {
   if (!source) return "Document";
+  if (
+    source.retrieval_type === "structured_table" ||
+    (source.chunk_id == null &&
+      source.table_id != null &&
+      source.row_index != null &&
+      source.column_index != null)
+  ) {
+    const parts = [source.table_title || `Table ${source.table_id}`];
+    if (source.row_label) parts.push(`row ${source.row_label}`);
+    if (source.column_header) parts.push(`column ${source.column_header}`);
+    if (source.value != null) parts.push(`value ${source.value}`);
+    return parts.join(" \u00b7 ");
+  }
   const loc = source.locator || {};
   const page =
     source.page_start != null

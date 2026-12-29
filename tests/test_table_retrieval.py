@@ -1,6 +1,5 @@
 """Tests for structured table retrieval (table_retrieval)."""
 
-import json
 import time
 
 import pymupdf
@@ -9,8 +8,10 @@ from pptx import Presentation
 from pptx.util import Inches
 
 from app.core.db import connect, run_migrations
-from app.services.table_retrieval import retrieve_cells, CellMatch
-from app.services.tables import Table, TableCell, store_tables, get_table, wipe_tables
+from app.services.abstention import should_abstain
+from app.services.rag import build_rag_context, render_context
+from app.services.table_retrieval import retrieve_cells
+from app.services.tables import Table, TableCell, store_tables
 
 
 def _conn():
@@ -135,6 +136,61 @@ def test_alternate_phrasing_same_cell():
         r3 = retrieve_cells(conn, "North's Q1")
         vals = {r.best.value for r in [r1, r2, r3] if r.best and r.best.score >= 1.0}
         assert vals == {"10"}
+    finally:
+        conn.close()
+
+
+def test_multiple_cells_from_same_table_are_all_retrieved():
+    conn = _conn()
+    try:
+        _store_sales_table(conn)
+        ctx = build_rag_context(conn, "North Q1 Q2", token_budget=None)
+        structured = [
+            source
+            for source in ctx.sources
+            if source.retrieval_type == "structured_table"
+        ]
+        target_cells = {(1, 1), (1, 2)}
+        target = [
+            source
+            for source in structured
+            if (source.row_index, source.column_index) in target_cells
+        ]
+        assert {
+            (source.row_index, source.column_index) for source in target
+        } == target_cells
+        assert all(source.chunk_id is None for source in target)
+        assert {source.value for source in target} == {"10", "20"}
+        assert all(source.table_id == target[0].table_id for source in target)
+    finally:
+        conn.close()
+
+
+def test_exact_table_cell_survives_abstention_gate():
+    conn = _conn()
+    try:
+        _store_sales_table(conn)
+        ctx = build_rag_context(conn, "North Q1", token_budget=None)
+        source = next(
+            s
+            for s in ctx.sources
+            if s.retrieval_type == "structured_table" and s.exact_match
+        )
+        assert source.table_title == "Sales"
+        assert source.row_label == "North"
+        assert source.column_header == "Q1"
+        assert source.value == "10"
+        assert source.text == "North | Q1 | 10"
+        rendered = render_context(ctx.sources)
+        assert "Table: Sales" in rendered
+        assert "Row: North" in rendered
+        assert "Column: Q1" in rendered
+        assert "Value: 10" in rendered
+        assert "North | Q1 | 10" in rendered
+        decision = should_abstain(ctx.sources, query="North Q1")
+        assert decision.abstain is False
+        assert decision.reason == "sufficient_evidence"
+        assert decision.evidence_summary["top_structured_score"] == 1.0
     finally:
         conn.close()
 

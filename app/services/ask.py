@@ -105,6 +105,16 @@ def _source_payload(source) -> dict[str, Any]:
         "flagged": source.flagged,
         "confidence": source.confidence,
         "score": source.score,
+        "kind": source.kind,
+        "table_id": source.table_id,
+        "row_index": source.row_index,
+        "column_index": source.column_index,
+        "table_title": source.table_title,
+        "row_label": source.row_label,
+        "column_header": source.column_header,
+        "value": source.value,
+        "retrieval_type": source.retrieval_type,
+        "exact_match": source.exact_match,
     }
 
 
@@ -244,7 +254,9 @@ def _run_turn(
         yield _event("retrieval", {"phase": "retrieve", "query": ctx.rewritten_query})
 
         sources_payload = [_source_payload(source) for source in ctx.sources]
-        chunk_ids = [source.chunk_id for source in ctx.sources]
+        chunk_ids = [
+            source.chunk_id for source in ctx.sources if source.chunk_id is not None
+        ]
         turn_span.set(chunk_ids=chunk_ids)
         yield _event("sources", {"sources": sources_payload})
 

@@ -16,7 +16,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.services.tables import _STOPWORDS, _TOKEN_RE, get_table_by_id
+from app.services.tables import _STOPWORDS
 
 _TOKEN_RE_LOCAL = re.compile(r"\w+", flags=re.UNICODE)
 
@@ -45,6 +45,7 @@ class CellMatch:
     column_header: str | None
     score: float
     locator: dict[str, Any] = field(default_factory=dict)
+    table_title: str | None = None
 
 
 @dataclass
@@ -110,7 +111,7 @@ def retrieve_cells(
     rows = conn.execute(
         """
         SELECT DISTINCT dt.id AS table_id, dt.document_id, d.title AS document_title,
-               dt.page_number, dt.table_index, dt.locator
+               dt.title AS table_title, dt.page_number, dt.table_index, dt.locator
         FROM document_tables dt
         JOIN documents d ON d.id = dt.document_id
         WHERE 1=1
@@ -160,13 +161,13 @@ def retrieve_cells(
             label_tokens = _tokens(label_orig)
             if label_tokens and label_tokens & qtokens:
                 matched_row_labels[label_key] = (label_orig, cell_list)
-            elif any(qt in label_orig.lower() or label_orig.lower() in qt for qt in qtokens):
+            elif any(re.search(r"\\b" + re.escape(qt) + r"\\b", label_orig.lower()) for qt in qtokens):
                 matched_row_labels[label_key] = (label_orig, cell_list)
         for header_key, (header_orig, cell_list) in col_headers.items():
             header_tokens = _tokens(header_orig)
             if header_tokens and header_tokens & qtokens:
                 matched_col_headers[header_key] = (header_orig, cell_list)
-            elif any(qt in header_orig.lower() or header_orig.lower() in qt for qt in qtokens):
+            elif any(re.search(r"\\b" + re.escape(qt) + r"\\b", header_orig.lower()) for qt in qtokens):
                 matched_col_headers[header_key] = (header_orig, cell_list)
 
         if not matched_row_labels or not matched_col_headers:
@@ -204,6 +205,7 @@ def retrieve_cells(
                                 table_id=table_id,
                                 document_id=int(row["document_id"]),
                                 document_title=row["document_title"] or "",
+                                table_title=row["table_title"] or None,
                                 page_number=row["page_number"],
                                 table_index=int(row["table_index"]),
                                 row_index=int(cell["row_index"]),
@@ -217,6 +219,7 @@ def retrieve_cells(
                                     "table_id": table_id,
                                     "row_index": int(cell["row_index"]),
                                     "column_index": int(cell["column_index"]),
+                                    "bbox": cell["bbox"],
                                 },
                             )
                         )
@@ -240,7 +243,7 @@ def retrieve_cells(
     distinct_tables = {m.table_id for m in result.matches}
     top_score = result.matches[0].score if result.matches else 0.0
     near_top = [m for m in result.matches if m.score >= top_score * 0.9 and top_score > 0]
-    result.ambiguous = len(distinct_tables) > 1 or len(near_top) > 1
+    result.ambiguous = len(distinct_tables) > 1
 
     return result
 

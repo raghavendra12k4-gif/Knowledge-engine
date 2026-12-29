@@ -20,9 +20,25 @@ from app.core.config import settings
 from app.services.rag import Source
 from app.services.search import _STOPWORDS, _TOKEN_RE
 
+_STRUCTURED_RETRIEVAL = "structured_table"
+
 
 def _meaningful_tokens(text: str) -> list[str]:
     return [t for t in _TOKEN_RE.findall(text or "") if t.lower() not in _STOPWORDS]
+
+
+def _exact_structured_score(sources: list[Source]) -> float | None:
+    """Confidence of the best exact structured (table cell) match, if any.
+
+    Table cells are resolved by deterministic row-label/column-header matching,
+    so they are not vector-search results and must not be scored as such.
+    """
+    scores = [
+        source.score if source.score is not None else (source.confidence or 0.0)
+        for source in sources
+        if source.retrieval_type == _STRUCTURED_RETRIEVAL and source.exact_match
+    ]
+    return max(scores) if scores else None
 
 
 @dataclass(frozen=True)
@@ -129,10 +145,21 @@ def should_abstain(
 
     evidence["top_vector"] = top_vector if sources else 0.0
     evidence["top_coverage"] = top_coverage if sources else 0.0
+    top_structured_score = _exact_structured_score(sources)
+    evidence["top_structured_score"] = top_structured_score
     evidence["min_vector_similarity"] = settings.abstention_min_vector_similarity
     evidence["min_keyword_coverage"] = settings.abstention_min_keyword_coverage
 
-    if (
+    if top_structured_score is not None:
+        # Deterministic structured matches are evaluated on their own confidence,
+        # not on vector similarity or keyword coverage from other result types.
+        if top_structured_score < settings.abstention_min_keyword_coverage:
+            return _abstain(
+                "below_threshold",
+                "I don't have enough information in your documents to answer that reliably. "
+                "The best structured table match is not closely related to your question.",
+            )
+    elif (
         top_vector < settings.abstention_min_vector_similarity
         and top_coverage < settings.abstention_min_keyword_coverage
     ):

@@ -5,6 +5,9 @@ from app.core.db import connect
 from app.prompts.registry import get_prompt
 from app.providers.llm.base import LLMResponse
 from app.services.rag import (
+    RAGContext,
+    _cell_to_candidate,
+    _source_from_result,
     build_rag_context,
     lexical_reranker,
     render_context,
@@ -12,6 +15,7 @@ from app.services.rag import (
     rewrite_query,
     select_sources,
 )
+from app.services.table_retrieval import CellMatch
 
 
 def _result(chunk_id, text, *, document_id=1, title="doc.pdf", score=1.0, page=1):
@@ -91,6 +95,171 @@ def test_render_context_format_and_mapping():
     assert "Page: 12" in rendered
     assert "Chunk ID: 45" in rendered
     assert "Supervised learning uses labelled data." in rendered
+
+
+def _table_cell_candidate(
+    *,
+    table_id: int,
+    row_index: int,
+    column_index: int,
+    value: str,
+    row_label: str,
+    column_header: str,
+    document_id: int = 1,
+    table_title: str = "Sales",
+):
+    return _cell_to_candidate(
+        CellMatch(
+            table_id=table_id,
+            document_id=document_id,
+            document_title="sales.docx",
+            table_title=table_title,
+            page_number=1,
+            table_index=0,
+            row_index=row_index,
+            column_index=column_index,
+            value=value,
+            row_label=row_label,
+            column_header=column_header,
+            score=1.0,
+            locator={"type": "docx", "document_id": document_id},
+        )
+    )
+
+
+def test_select_sources_keeps_multiple_cells_from_same_table():
+    results = [
+        _table_cell_candidate(
+            table_id=5,
+            row_index=1,
+            column_index=1,
+            value="10",
+            row_label="North",
+            column_header="Q1",
+        ),
+        _table_cell_candidate(
+            table_id=5,
+            row_index=1,
+            column_index=2,
+            value="20",
+            row_label="North",
+            column_header="Q2",
+        ),
+    ]
+    sources, dropped, truncated = select_sources(
+        results, max_sources=8, token_budget=None
+    )
+    assert [source.value for source in sources] == ["10", "20"]
+    assert all(source.chunk_id is None for source in sources)
+    assert len(
+        {(source.table_id, source.row_index, source.column_index) for source in sources}
+    ) == 2
+    assert dropped == 0
+    assert truncated is False
+
+
+def test_select_sources_dedupes_identical_table_cells():
+    result = _table_cell_candidate(
+        table_id=5,
+        row_index=1,
+        column_index=1,
+        value="10",
+        row_label="North",
+        column_header="Q1",
+    )
+    sources, dropped, _ = select_sources(
+        [result, dict(result)], max_sources=8, token_budget=None
+    )
+    assert len(sources) == 1
+    assert dropped == 1
+
+
+def test_table_cell_identity_does_not_collide_with_chunk_ids():
+    results = [
+        _result(5, "chunk text"),
+        _table_cell_candidate(
+            table_id=5,
+            row_index=1,
+            column_index=1,
+            value="10",
+            row_label="North",
+            column_header="Q1",
+        ),
+        _table_cell_candidate(
+            table_id=5,
+            row_index=1,
+            column_index=2,
+            value="20",
+            row_label="North",
+            column_header="Q2",
+        ),
+    ]
+    sources, dropped, _ = select_sources(results, max_sources=8, token_budget=None)
+    assert [source.chunk_id for source in sources] == [5, None, None]
+    assert [source.text for source in sources] == [
+        "chunk text",
+        "North | Q1 | 10",
+        "North | Q2 | 20",
+    ]
+    assert dropped == 0
+
+
+def test_source_map_uses_table_cell_identity():
+    results = [
+        _table_cell_candidate(
+            table_id=5,
+            row_index=1,
+            column_index=1,
+            value="10",
+            row_label="North",
+            column_header="Q1",
+        ),
+        _table_cell_candidate(
+            table_id=5,
+            row_index=1,
+            column_index=2,
+            value="20",
+            row_label="North",
+            column_header="Q2",
+        ),
+    ]
+    sources, _, _ = select_sources(results, max_sources=8, token_budget=None)
+    context = RAGContext(query="q", rewritten_query="q", context="", sources=sources)
+    mapping = context.source_map()
+    assert mapping["S1"]["chunk_id"] is None
+    assert mapping["S1"]["table_id"] == 5
+    assert mapping["S1"]["row_index"] == 1
+    assert mapping["S1"]["column_index"] == 1
+    assert mapping["S2"]["chunk_id"] is None
+    assert mapping["S2"]["row_index"] == 1
+    assert mapping["S2"]["column_index"] == 2
+
+
+def test_render_context_includes_structured_cell_context():
+    match = CellMatch(
+        table_id=7,
+        document_id=1,
+        document_title="sales.docx",
+        table_title="Quarterly Sales",
+        page_number=1,
+        table_index=0,
+        row_index=1,
+        column_index=1,
+        value="20",
+        row_label="North",
+        column_header="Q2",
+        score=1.0,
+        locator={"type": "docx", "document_id": 1},
+    )
+    source = _source_from_result(_cell_to_candidate(match), "S1")
+    rendered = render_context([source])
+    assert "Document: sales.docx" in rendered
+    assert "Table: Quarterly Sales" in rendered
+    assert "Row: North" in rendered
+    assert "Column: Q2" in rendered
+    assert "Value: 20" in rendered
+    assert "Evidence:" in rendered
+    assert "North | Q2 | 20" in rendered
 
 
 # --- reranking -----------------------------------------------------------
@@ -187,11 +356,24 @@ def test_build_context_end_to_end(client):
     conn = connect()
     try:
         for source in ctx.sources:
-            row = conn.execute(
-                "SELECT id, document_id FROM chunks WHERE id = ?", (source.chunk_id,)
-            ).fetchone()
-            assert row is not None, f"chunk {source.chunk_id} missing"
-            assert row["document_id"] == source.document_id
+            if source.chunk_id is not None:
+                row = conn.execute(
+                    "SELECT id, document_id FROM chunks WHERE id = ?",
+                    (source.chunk_id,),
+                ).fetchone()
+                assert row is not None, f"chunk {source.chunk_id} missing"
+                assert row["document_id"] == source.document_id
+            else:
+                row = conn.execute(
+                    "SELECT table_id FROM table_cells "
+                    "WHERE table_id = ? AND row_index = ? AND column_index = ?",
+                    (source.table_id, source.row_index, source.column_index),
+                ).fetchone()
+                assert row is not None, (
+                    f"table cell {source.table_id}/{source.row_index}/"
+                    f"{source.column_index} missing"
+                )
+                assert row["table_id"] == source.table_id
             assert source.text  # non-empty content
     finally:
         conn.close()

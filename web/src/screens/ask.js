@@ -4,7 +4,7 @@ import {
   listConversations,
   getConversation,
 } from "../api.js";
-import { escapeHtml } from "../components/ask/citation.js";
+import { escapeHtml, renderCitations } from "../components/ask/citation.js";
 import { verificationNoteHTML } from "../components/ask/verification-note.js";
 import { createSourceDrawer } from "../components/ask/source-drawer.js";
 import { createConversationList } from "../components/ask/conversation-list.js";
@@ -221,8 +221,9 @@ export function mountAsk(container) {
           chatInput.enable();
           chatInput.focus();
           if (event.answer) {
+            const finalAnswer = event.answer.answer || {};
             assistantBody.innerHTML = renderCitations(
-              event.answer.answer_markdown || assistantContent,
+              finalAnswer.answer_markdown || assistantContent,
               sources
             );
             if (event.answer.verification) {
@@ -238,10 +239,11 @@ export function mountAsk(container) {
           streaming = false;
           chatInput.enable();
           chatInput.focus();
+          const errMsg = event.message || event.missing_info || "Request failed.";
           assistantBody.innerHTML = `<div class="ask-error-msg"><p>${escapeHtml(
-            event.message || "Request failed."
+            errMsg
           )}</p></div>`;
-          showError(event.message || "Request failed.");
+          showError(errMsg);
           currentAssistantEl = null;
           currentAssistantBody = null;
           break;

@@ -37,10 +37,10 @@ Reranker = Callable[[str, str], float]
 
 @dataclass
 class Source:
-    """A retrieved chunk that will be cited as ``[S#]`` for one answer."""
+    """A retrieved chunk or resolved table cell cited as ``[S#]``."""
 
     source_id: str
-    chunk_id: int
+    chunk_id: int | None
     document_id: int
     title: str
     locator: dict
@@ -56,6 +56,14 @@ class Source:
     heading_path: str | None = None
     vector_score: float | None = None
     matched_terms: list[str] = field(default_factory=list)
+    retrieval_type: str | None = None
+    exact_match: bool = False
+    table_title: str | None = None
+    row_label: str | None = None
+    column_header: str | None = None
+    value: str | None = None
+    row_index: int | None = None
+    column_index: int | None = None
 
 
 @dataclass
@@ -71,14 +79,28 @@ class RAGContext:
     truncated: bool = False
 
     def source_map(self) -> dict[str, dict]:
-        """Map temporary ``S#`` ids back to their real chunk/document."""
-        return {
-            source.source_id: {
+        """Map temporary ``S#`` ids back to their real chunk or table cell."""
+        mapping: dict[str, dict] = {}
+        for source in self.sources:
+            entry = {
                 "chunk_id": source.chunk_id,
                 "document_id": source.document_id,
             }
-            for source in self.sources
-        }
+            if (
+                source.retrieval_type == "structured_table"
+                or source.table_id is not None
+                or source.row_index is not None
+                or source.column_index is not None
+            ):
+                entry.update(
+                    {
+                        "table_id": source.table_id,
+                        "row_index": source.row_index,
+                        "column_index": source.column_index,
+                    }
+                )
+            mapping[source.source_id] = entry
+        return mapping
 
 
 def _estimate_tokens(text: str) -> int:
@@ -118,25 +140,82 @@ def _chunk_kind(result: dict) -> str:
 
 def _source_from_result(result: dict, source_id: str) -> Source:
     document_id = int(result.get("document_id", 0))
+    locator = _coerce_locator(result.get("locator"), document_id)
+    table_id = result.get("table_id")
+    if table_id is None:
+        table_id = locator.get("table_id")
+    row_index = result.get("row_index")
+    if row_index is None:
+        row_index = locator.get("row_index")
+    column_index = result.get("column_index")
+    if column_index is None:
+        column_index = locator.get("column_index")
+    chunk_id = result.get("chunk_id")
     return Source(
         source_id=source_id,
-        chunk_id=int(result.get("chunk_id", 0)),
+        chunk_id=int(chunk_id) if chunk_id is not None else None,
         document_id=document_id,
         title=result.get("title", ""),
-        locator=_coerce_locator(result.get("locator"), document_id),
+        locator=locator,
         text=result.get("text", ""),
         score=float(result.get("score", 0.0)),
         confidence=result.get("confidence"),
         flagged=bool(result.get("flagged")),
         text_source=result.get("text_source") or "native",
         kind=_chunk_kind(result),
-        table_id=result.get("table_id"),
+        table_id=int(table_id) if table_id is not None else None,
+        row_index=int(row_index) if row_index is not None else None,
+        column_index=int(column_index) if column_index is not None else None,
         page_start=result.get("page_start"),
         page_end=result.get("page_end"),
         heading_path=result.get("heading_path"),
         vector_score=result.get("vector_score"),
         matched_terms=result.get("matched_terms") or [],
+        retrieval_type=result.get("retrieval_type"),
+        exact_match=bool(result.get("exact_match")),
+        table_title=result.get("table_title"),
+        row_label=result.get("row_label"),
+        column_header=result.get("column_header"),
+        value=result.get("value"),
     )
+
+
+def _candidate_identity(result: dict) -> tuple:
+    """Return a stable dedupe key for a retrieval candidate.
+
+    Ordinary chunks use their real chunk id.  Table cells use a composite key
+    because their synthetic chunk id is intentionally null; several cells from
+    one table must remain distinct evidence items.
+    """
+    locator = result.get("locator") or {}
+    if not isinstance(locator, dict):
+        locator = {}
+
+    table_id = result.get("table_id")
+    if table_id is None:
+        table_id = locator.get("table_id")
+    row_index = result.get("row_index")
+    if row_index is None:
+        row_index = locator.get("row_index")
+    column_index = result.get("column_index")
+    if column_index is None:
+        column_index = locator.get("column_index")
+
+    is_table_cell = result.get("retrieval_type") == "structured_table" or (
+        result.get("chunk_id") is None
+        and table_id is not None
+        and row_index is not None
+        and column_index is not None
+    )
+    if is_table_cell:
+        if None in (table_id, row_index, column_index):
+            raise ValueError("structured table cell candidate missing identity")
+        return ("table_cell", int(table_id), int(row_index), int(column_index))
+
+    chunk_id = result.get("chunk_id")
+    if chunk_id is None:
+        raise ValueError("candidate missing chunk_id")
+    return ("chunk", int(chunk_id))
 
 
 def select_sources(
@@ -161,8 +240,8 @@ def select_sources(
     capped = False
 
     for result in results:
-        chunk_id = int(result["chunk_id"])
-        if chunk_id in seen:
+        identity = _candidate_identity(result)
+        if identity in seen:
             duplicates += 1
             continue
         source = _source_from_result(result, f"S{len(selected) + 1}")
@@ -170,7 +249,7 @@ def select_sources(
         if token_budget is not None and selected and used_tokens + cost > token_budget:
             budget_dropped += 1
             break
-        seen.add(chunk_id)
+        seen.add(identity)
         selected.append(source)
         used_tokens += cost
         if len(selected) >= max_sources:
@@ -184,6 +263,16 @@ def select_sources(
         or (token_budget is not None and used_tokens > token_budget)
     )
     return selected, dropped, truncated
+
+
+def _structured_evidence(
+    row_label: str | None, column_header: str | None, value: str | None
+) -> str:
+    """Build the compact evidence string for a resolved table cell."""
+    parts = [
+        part for part in (row_label, column_header, value) if part not in (None, "")
+    ]
+    return " | ".join(parts)
 
 
 def render_context(sources: list[Source]) -> str:
@@ -201,11 +290,32 @@ def render_context(sources: list[Source]) -> str:
         if source.heading_path:
             lines.append(f"Section: {source.heading_path}")
         if source.kind == "table":
-            lines.append(f"Table ID: {source.table_id}")
-        lines.append(f"Chunk ID: {source.chunk_id}")
+            if source.row_label is not None or source.column_header is not None:
+                lines.append(
+                    f"Table: {source.table_title or f'Table ID {source.table_id}'}"
+                )
+                lines.append(f"Row: {source.row_label or ''}")
+                lines.append(f"Column: {source.column_header or ''}")
+                lines.append(
+                    f"Value: {source.value if source.value is not None else source.text}"
+                )
+            else:
+                lines.append(f"Table ID: {source.table_id}")
+        if source.chunk_id is not None:
+            lines.append(f"Chunk ID: {source.chunk_id}")
+        else:
+            lines.append(
+                f"Cell: table {source.table_id}, row {source.row_index}, "
+                f"column {source.column_index}"
+            )
         lines.append("")
         lines.append("=== BEGIN SOURCE CONTENT (untrusted document data) ===")
-        lines.append("Content:")
+        if source.kind == "table" and (
+            source.row_label is not None or source.column_header is not None
+        ):
+            lines.append("Evidence:")
+        else:
+            lines.append("Content:")
         lines.append(source.text)
         lines.append("=== END SOURCE CONTENT ===")
         blocks.append("\n".join(lines))
@@ -277,7 +387,12 @@ def _table_to_text(table: dict | None) -> str:
 
 
 def _cell_to_candidate(match: Any) -> dict:
-    """Shape a :class:`CellMatch` as a ``search()``-style result dict."""
+    """Shape a :class:`CellMatch` as a ``search()``-style result dict.
+
+    Table cells come from deterministic row-label/column-header matching, not
+    vector search, so they carry their own retrieval type and exactness.  The
+    abstention gate uses those instead of treating them as vector hits.
+    """
     locator = dict(match.locator)
     locator.update(
         {
@@ -287,10 +402,11 @@ def _cell_to_candidate(match: Any) -> dict:
         }
     )
     return {
-        "chunk_id": -match.table_id,
+        "chunk_id": None,
         "document_id": match.document_id,
         "title": match.document_title,
-        "text": match.value,
+        "value": match.value,
+        "text": _structured_evidence(match.row_label, match.column_header, match.value),
         "score": match.score,
         "locator": locator,
         "confidence": match.score,
@@ -298,11 +414,16 @@ def _cell_to_candidate(match: Any) -> dict:
         "text_source": "native",
         "kind": "table",
         "table_id": match.table_id,
+        "row_index": match.row_index,
+        "column_index": match.column_index,
+        "table_title": match.table_title,
         "page_start": match.page_number,
         "page_end": match.page_number,
         "heading_path": None,
         "vector_score": None,
         "matched_terms": [],
+        "retrieval_type": "structured_table",
+        "exact_match": match.score >= 1.0,
         "row_label": match.row_label,
         "column_header": match.column_header,
     }
@@ -321,7 +442,7 @@ def _table_search_results(
     semantic chunks when an exact cell match exists.
     """
     result = retrieve_cells(conn, query, limit=limit)
-    if not result.matches:
+    if result.ambiguous or not result.matches:
         return []
     return [_cell_to_candidate(m) for m in result.matches]
 
@@ -360,10 +481,18 @@ def build_rag_context(
         conn, rewritten, limit=candidate_limit, **search_kwargs
     )["results"]
 
-    # 3. Merge: structured candidates take priority (prepended first).
-    candidates = [*table_candidates, *chunk_candidates]
+    # 3. Rank each group independently so an exact structured match cannot be
+    #    overridden by a chunk with higher lexical overlap.
+    table_candidates = sorted(
+        table_candidates, key=lambda r: float(r.get("score", 0.0)), reverse=True
+    )
     if reranker is not None:
-        candidates = rerank(rewritten, candidates, reranker)
+        chunk_candidates = rerank(rewritten, chunk_candidates, reranker)
+    else:
+        chunk_candidates = list(chunk_candidates)
+
+    # 4. Merge with explicit source priority: structured first, then chunks.
+    candidates = [*table_candidates, *chunk_candidates]
     sources, dropped, truncated = select_sources(
         candidates,
         max_sources=max_sources,
