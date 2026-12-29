@@ -27,18 +27,25 @@ def _meaningful_tokens(text: str) -> list[str]:
     return [t for t in _TOKEN_RE.findall(text or "") if t.lower() not in _STOPWORDS]
 
 
-def _exact_structured_score(sources: list[Source]) -> float | None:
-    """Confidence of the best exact structured (table cell) match, if any.
+def _structured_score(sources: list[Source]) -> tuple[float | None, bool]:
+    """Confidence and exactness of the best structured table match, if any.
 
     Table cells are resolved by deterministic row-label/column-header matching,
     so they are not vector-search results and must not be scored as such.
     """
-    scores = [
-        source.score if source.score is not None else (source.confidence or 0.0)
+    matches = [
+        source
         for source in sources
-        if source.retrieval_type == _STRUCTURED_RETRIEVAL and source.exact_match
+        if source.retrieval_type == _STRUCTURED_RETRIEVAL
     ]
-    return max(scores) if scores else None
+    if not matches:
+        return None, False
+    best = max(
+        matches,
+        key=lambda source: source.score if source.score is not None else (source.confidence or 0.0),
+    )
+    score = best.score if best.score is not None else (best.confidence or 0.0)
+    return float(score), bool(best.exact_match)
 
 
 @dataclass(frozen=True)
@@ -145,15 +152,21 @@ def should_abstain(
 
     evidence["top_vector"] = top_vector if sources else 0.0
     evidence["top_coverage"] = top_coverage if sources else 0.0
-    top_structured_score = _exact_structured_score(sources)
+    top_structured_score, top_structured_exact = _structured_score(sources)
     evidence["top_structured_score"] = top_structured_score
+    evidence["top_structured_exact"] = top_structured_exact
     evidence["min_vector_similarity"] = settings.abstention_min_vector_similarity
     evidence["min_keyword_coverage"] = settings.abstention_min_keyword_coverage
 
     if top_structured_score is not None:
         # Deterministic structured matches are evaluated on their own confidence,
         # not on vector similarity or keyword coverage from other result types.
-        if top_structured_score < settings.abstention_min_keyword_coverage:
+        threshold = (
+            settings.abstention_min_keyword_coverage
+            if top_structured_exact
+            else settings.abstention_min_structured_fuzzy_similarity
+        )
+        if top_structured_score < threshold:
             return _abstain(
                 "below_threshold",
                 "I don't have enough information in your documents to answer that reliably. "

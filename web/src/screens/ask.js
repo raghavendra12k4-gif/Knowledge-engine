@@ -127,11 +127,22 @@ export function mountAsk(container) {
     });
   }
 
-  function openDocumentViewer({ document_id, page, bbox, chunk_id }) {
+  function openDocumentViewer({
+    document_id,
+    page,
+    bbox,
+    chunk_id,
+    table_id,
+    row_index,
+    column_index,
+  }) {
     const params = new URLSearchParams();
     if (page != null) params.set("page", String(page));
     if (bbox) params.set("bbox", String(bbox));
     if (chunk_id != null) params.set("chunk", String(chunk_id));
+    if (table_id != null) params.set("table_id", String(table_id));
+    if (row_index != null) params.set("row_index", String(row_index));
+    if (column_index != null) params.set("column_index", String(column_index));
     location.hash = `#/document/${document_id}?${params.toString()}`;
   }
 

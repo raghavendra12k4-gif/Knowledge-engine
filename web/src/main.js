@@ -72,7 +72,19 @@ function navigate(path) {
       ? params.get("bbox").split(",").map(Number)
       : null;
     const chunk = params.get("chunk") ? Number(params.get("chunk")) : null;
-    currentMount = mountViewer(app, Number(docMatch[1]), { page, bbox, chunk });
+    const table_id = params.get("table_id") != null ? Number(params.get("table_id")) : null;
+    const row_index = params.get("row_index") != null ? Number(params.get("row_index")) : null;
+    const column_index = params.get("column_index") != null
+      ? Number(params.get("column_index"))
+      : null;
+    currentMount = mountViewer(app, Number(docMatch[1]), {
+      page,
+      bbox,
+      chunk,
+      table_id,
+      row_index,
+      column_index,
+    });
   } else {
     renderHome();
   }

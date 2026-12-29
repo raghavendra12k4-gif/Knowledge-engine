@@ -131,7 +131,7 @@ def test_exact_structured_match_passes_without_vector_or_coverage():
     assert decision.evidence_summary["top_structured_score"] == 1.0
 
 
-def test_fuzzy_structured_match_still_uses_vector_gate():
+def test_fuzzy_structured_match_uses_separate_confidence_gate():
     decision = should_abstain(
         [
             _source(
@@ -144,7 +144,21 @@ def test_fuzzy_structured_match_still_uses_vector_gate():
     )
     assert decision.abstain is True
     assert decision.reason == "below_threshold"
-    assert decision.evidence_summary["top_structured_score"] is None
+    assert decision.evidence_summary["top_structured_score"] == 0.5
+    assert decision.evidence_summary["top_structured_exact"] is False
+
+    accepted = should_abstain(
+        [
+            _source(
+                score=0.8,
+                retrieval_type="structured_table",
+                exact_match=False,
+            )
+        ],
+        query="North Q3",
+    )
+    assert accepted.abstain is False
+    assert accepted.evidence_summary["top_structured_score"] == 0.8
 
 
 def test_table_chunk_without_structured_metadata_uses_vector_gate():

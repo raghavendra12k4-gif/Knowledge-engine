@@ -77,6 +77,7 @@ class RAGContext:
     candidates: int = 0
     dropped: int = 0
     truncated: bool = False
+    table_ambiguity: dict[str, Any] | None = None
 
     def source_map(self) -> dict[str, dict]:
         """Map temporary ``S#`` ids back to their real chunk or table cell."""
@@ -434,7 +435,7 @@ def _table_search_results(
     query: str,
     *,
     limit: int = 20,
-) -> list[dict]:
+) -> tuple[list[dict], dict[str, Any] | None]:
     """Table-aware retrieval: resolve exact row-label + column-header cells.
 
     Returns per-cell candidates shaped like ``search()`` results, each with a
@@ -442,9 +443,17 @@ def _table_search_results(
     semantic chunks when an exact cell match exists.
     """
     result = retrieve_cells(conn, query, limit=limit)
-    if result.ambiguous or not result.matches:
-        return []
-    return [_cell_to_candidate(m) for m in result.matches]
+    candidates = [_cell_to_candidate(m) for m in result.matches]
+    if not result.matches:
+        return [], None
+    if result.ambiguous:
+        ambiguity = {
+            "type": result.ambiguity_type or "multiple_tables",
+            "reason": result.reason,
+            "matches": candidates,
+        }
+        return candidates, ambiguity
+    return candidates, None
 
 
 def build_rag_context(
@@ -474,7 +483,9 @@ def build_rag_context(
         candidate_limit = max(max_sources * DEFAULT_CANDIDATE_MULTIPLIER, max_sources)
 
     # 1. Structured table retrieval (exact cell matches).
-    table_candidates = _table_search_results(conn, rewritten, limit=candidate_limit)
+    table_candidates, table_ambiguity = _table_search_results(
+        conn, rewritten, limit=candidate_limit
+    )
 
     # 2. Hybrid semantic search over chunks.
     chunk_candidates = search(
@@ -506,4 +517,5 @@ def build_rag_context(
         candidates=len(candidates),
         dropped=dropped,
         truncated=truncated,
+        table_ambiguity=table_ambiguity,
     )

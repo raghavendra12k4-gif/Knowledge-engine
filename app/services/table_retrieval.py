@@ -57,6 +57,7 @@ class TableRetrievalResult:
     missing: list[str] = field(default_factory=list)
     reason: str = ""
     searched_tables: int = 0
+    ambiguity_type: str = ""
 
     @property
     def has_exact(self) -> bool:
@@ -161,13 +162,13 @@ def retrieve_cells(
             label_tokens = _tokens(label_orig)
             if label_tokens and label_tokens & qtokens:
                 matched_row_labels[label_key] = (label_orig, cell_list)
-            elif any(re.search(r"\\b" + re.escape(qt) + r"\\b", label_orig.lower()) for qt in qtokens):
+            elif any(re.search(r"\b" + re.escape(qt) + r"\b", label_orig.lower()) for qt in qtokens):
                 matched_row_labels[label_key] = (label_orig, cell_list)
         for header_key, (header_orig, cell_list) in col_headers.items():
             header_tokens = _tokens(header_orig)
             if header_tokens and header_tokens & qtokens:
                 matched_col_headers[header_key] = (header_orig, cell_list)
-            elif any(re.search(r"\\b" + re.escape(qt) + r"\\b", header_orig.lower()) for qt in qtokens):
+            elif any(re.search(r"\b" + re.escape(qt) + r"\b", header_orig.lower()) for qt in qtokens):
                 matched_col_headers[header_key] = (header_orig, cell_list)
 
         if not matched_row_labels or not matched_col_headers:
@@ -239,11 +240,51 @@ def retrieve_cells(
         best_by_key.values(), key=lambda m: -m.score
     )[:limit]
 
-    # Ambiguous when multiple distinct tables or multiple high-scoring cells.
-    distinct_tables = {m.table_id for m in result.matches}
+    # Ambiguity is meaningful only among near-top candidates.  Multiple
+    # candidates are not ambiguous when the query explicitly asks for several
+    # different row labels or several different columns.
     top_score = result.matches[0].score if result.matches else 0.0
     near_top = [m for m in result.matches if m.score >= top_score * 0.9 and top_score > 0]
-    result.ambiguous = len(distinct_tables) > 1
+    distinct_tables = {m.table_id for m in near_top}
+    distinct_row_labels = {
+        (m.row_label or "").strip().lower()
+        for m in near_top
+        if m.row_label
+    }
+    distinct_column_headers = {
+        (m.column_header or "").strip().lower()
+        for m in near_top
+        if m.column_header
+    }
+    explicit_multiple_values = (
+        len(distinct_row_labels) > 1 or len(distinct_column_headers) > 1
+    )
+
+    duplicate_intents: dict[tuple[int, str, str], int] = {}
+    for match in near_top:
+        intent = (
+            match.table_id,
+            (match.row_label or "").strip().lower(),
+            (match.column_header or "").strip().lower(),
+        )
+        duplicate_intents[intent] = duplicate_intents.get(intent, 0) + 1
+    duplicate_row_column_intent = any(count > 1 for count in duplicate_intents.values())
+
+    if duplicate_row_column_intent:
+        result.ambiguous = True
+        result.ambiguity_type = "duplicate_row_column"
+        result.reason = "multiple table cells satisfy the same row-label / column-header intent"
+    elif len(distinct_tables) > 1 and not explicit_multiple_values:
+        result.ambiguous = True
+        result.ambiguity_type = "multiple_tables"
+        result.reason = "near-top table cells occur in multiple tables"
+    elif len(near_top) > 1 and len({(m.row_index, m.column_index) for m in near_top}) > 1:
+        # A single table can still contain duplicate row labels.  If the query
+        # did not request multiple distinct axes, retain the ambiguity.
+        result.ambiguous = not explicit_multiple_values
+        if result.ambiguous:
+            result.ambiguity_type = "multiple_cells"
+            result.reason = "multiple near-top cells match the same table query"
 
     return result
 

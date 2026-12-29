@@ -42,6 +42,9 @@ class Settings(BaseSettings):
     # most of the question's meaningful words.
     abstention_min_vector_similarity: float = 0.6
     abstention_min_keyword_coverage: float = 0.6
+    # Fuzzy structured matches have no vector score or matched terms, so they
+    # use a separate deterministic confidence threshold.
+    abstention_min_structured_fuzzy_similarity: float = 0.6
     # When true, low-confidence / flagged OCR sources do not count as evidence.
     abstention_require_high_confidence: bool = True
     abstention_min_confidence: float = 0.5

@@ -7,6 +7,7 @@ import {
   getDocumentComments,
   getDocxParagraphs,
   getDocumentPages,
+  getTable,
   pageImageUrl,
   updateDocxParagraphs,
 } from "../api.js";
@@ -41,6 +42,9 @@ const errorEl = container.querySelector("#viewer-error");
   const targetPage = target.page ? Number(target.page) : null;
   const targetBbox = target.bbox;
   const targetChunk = target.chunk ? Number(target.chunk) : null;
+  const targetTable = target.table_id != null ? Number(target.table_id) : null;
+  const targetRow = target.row_index != null ? Number(target.row_index) : null;
+  const targetColumn = target.column_index != null ? Number(target.column_index) : null;
 
   function showError(message) {
     errorEl.textContent = message;
@@ -109,6 +113,52 @@ const errorEl = container.querySelector("#viewer-error");
           : "No page images for this file type.";
       pagesEl.appendChild(msg);
       return;
+    }
+
+    function parseBbox(value) {
+      if (Array.isArray(value)) return value.map(Number);
+      if (typeof value !== "string") return null;
+      try {
+        const parsed = JSON.parse(value);
+        return Array.isArray(parsed) ? parsed.map(Number) : null;
+      } catch {
+        return value
+          .split(",")
+          .map((part) => Number(part.trim()))
+          .filter((part) => Number.isFinite(part));
+      }
+    }
+
+    async function applyTableTarget(pages) {
+      if (targetTable == null || targetRow == null || targetColumn == null) return;
+      try {
+        const table = await getTable(targetTable);
+        if (!table || table.document_id !== docId) return;
+        const cell = (table.cells || []).find(
+          (candidate) =>
+            Number(candidate.row_index) === targetRow &&
+            Number(candidate.column_index) === targetColumn,
+        );
+        if (!cell) return;
+        const pageNo = table.page_number || targetPage;
+        const bbox = parseBbox(cell.bbox);
+        if (pageNo) {
+          const pageWrap = container.querySelector(`#page-${pageNo}`);
+          if (pageWrap) pageWrap.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+        if (pageNo && bbox && bbox.length === 4) {
+          const page = pages.find((candidate) => candidate.page_no === pageNo);
+          const pageWrap = container.querySelector(`#page-${pageNo} .viewer-page-image`);
+          if (page && pageWrap) {
+            const image = pageWrap.querySelector("img");
+            const draw = () => drawHighlight(pageWrap, bbox, page.width, page.height);
+            if (image?.complete) draw();
+            else image?.addEventListener("load", draw, { once: true });
+          }
+        }
+      } catch (err) {
+        showError(`Could not load table cell: ${err.message}`);
+      }
     }
     for (const page of pages) {
       const wrap = document.createElement("div");
@@ -374,6 +424,7 @@ const errorEl = container.querySelector("#viewer-error");
       renderTools(doc);
       renderPages(doc, pages, targetPage, targetBbox);
       renderChunks(chunks, pages);
+      if (targetTable != null) await applyTableTarget(pages);
       if (targetChunk) {
         const chunk = chunks.find((c) => c.id === targetChunk);
         if (chunk) selectChunk(chunk, pages);

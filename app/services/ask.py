@@ -260,6 +260,71 @@ def _run_turn(
         turn_span.set(chunk_ids=chunk_ids)
         yield _event("sources", {"sources": sources_payload})
 
+        if ctx.table_ambiguity:
+            ambiguity_matches = ctx.table_ambiguity.get("matches") or []
+            choices = []
+            seen: set[tuple[Any, ...]] = set()
+            for match in ambiguity_matches:
+                choice_key = (
+                    match.get("document_id"),
+                    match.get("table_id"),
+                    match.get("row_index"),
+                    match.get("column_index"),
+                )
+                if choice_key in seen:
+                    continue
+                seen.add(choice_key)
+                label = " | ".join(
+                    str(match.get(field))
+                    for field in ("title", "row_label", "column_header", "value")
+                    if match.get(field) not in (None, "")
+                )
+                if label:
+                    choices.append(label)
+            missing_info = (
+                "I found conflicting table values for this question. "
+                "Please specify which document or table you mean."
+            )
+            if choices:
+                missing_info += " Candidates: " + "; ".join(choices[:8]) + "."
+            evidence = {
+                "reason": "ambiguous_table",
+                "ambiguity_type": ctx.table_ambiguity.get("type"),
+                "ambiguity_reason": ctx.table_ambiguity.get("reason"),
+                "candidate_count": len(ambiguity_matches),
+            }
+            assistant_message = conversation_service.save_assistant_message(
+                conn,
+                conversation_id,
+                missing_info,
+                answer={
+                    "kind": "abstention",
+                    "reason": "ambiguous_table",
+                    "missing_info": missing_info,
+                    "evidence": evidence,
+                    "research_action": None,
+                    "table_ambiguity": ctx.table_ambiguity,
+                },
+            )
+            assistant_message_id = int(assistant_message["id"])
+            turn_span.set(
+                message_id=assistant_message_id,
+                payload={"abstained": True, "reason": "ambiguous_table", "evidence": evidence},
+            )
+            yield _event(
+                "abstained",
+                {
+                    "message_id": assistant_message_id,
+                    "missing_info": missing_info,
+                    "reason": "ambiguous_table",
+                    "research_action": None,
+                    "evidence": evidence,
+                    "table_ambiguity": ctx.table_ambiguity,
+                },
+            )
+            yield _event("completed", {})
+            return
+
         # 5. Abstention: refuse to answer when evidence is missing or weak.
         decision: AbstentionDecision = should_abstain(
             ctx.sources, query=ctx.rewritten_query or question

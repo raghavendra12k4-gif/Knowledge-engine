@@ -266,6 +266,74 @@ def test_duplicate_row_labels_across_tables_is_ambiguous():
         conn.close()
 
 
+def test_rag_context_preserves_table_ambiguity():
+    conn = _conn()
+    try:
+        _store_duplicate_labels_table(conn)
+        table2 = Table(
+            page_number=1,
+            table_index=1,
+            title="Dup2",
+            locator={"type": "docx", "document_id": 1},
+            header_rows=1,
+            cells=[
+                TableCell(value="Item", row_index=0, column_index=0, is_header=True, header_level=1),
+                TableCell(value="Price", row_index=0, column_index=1, is_header=True, header_level=1),
+                TableCell(value="Widget", row_index=1, column_index=0, row_label="Widget", column_header="Item"),
+                TableCell(value="99", row_index=1, column_index=1, row_label="Widget", column_header="Price"),
+            ],
+        )
+        store_tables(conn, document_id=1, tables=[table2])
+        conn.commit()
+
+        ctx = build_rag_context(conn, "Widget Price", token_budget=None)
+
+        assert ctx.table_ambiguity is not None
+        assert ctx.table_ambiguity["type"] == "multiple_tables"
+        assert len(ctx.table_ambiguity["matches"]) >= 2
+    finally:
+        conn.close()
+
+
+def test_duplicate_row_labels_within_one_table_is_ambiguous():
+    conn = _conn()
+    try:
+        table_id = _store_sales_table(conn)
+        conn.execute(
+            """
+            INSERT INTO table_cells (
+                table_id, row_index, column_index, row_label, column_header,
+                value, is_header, header_level, row_span, col_span, bbox,
+                created_at
+            ) VALUES (?, 3, 1, 'North', 'Q1', '99', 0, 0, 1, 1, NULL,
+                      '2026-01-01T00:00:00Z')
+            """,
+            (table_id,),
+        )
+        conn.commit()
+
+        result = retrieve_cells(conn, "North Q1")
+
+        assert result.ambiguous
+        assert result.ambiguity_type == "duplicate_row_column"
+        assert len(result.matches) >= 2
+    finally:
+        conn.close()
+
+
+def test_multiple_distinct_values_in_one_table_are_not_ambiguous():
+    conn = _conn()
+    try:
+        _store_sales_table(conn)
+
+        result = retrieve_cells(conn, "North Q1 Q2")
+
+        assert not result.ambiguous
+        assert {match.value for match in result.matches} >= {"10", "20"}
+    finally:
+        conn.close()
+
+
 # --- document filtering ---
 
 def test_document_filtering():
