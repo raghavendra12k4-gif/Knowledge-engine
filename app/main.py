@@ -8,7 +8,7 @@ from app.core.config import settings
 from app.core.db import connect, init_db
 from app.core.jobs import requeue_stale_jobs, run_worker
 from app.core.watchdog import start_watchdog
-from app.routers import chunks, documents, health, jobs, notes, search
+from app.routers import chunks, documents, health, jobs, notes, search, tables
 from app.routers.ask import router as ask_router
 from app.routers.conversations import router as conversations_router
 from app.services.indexing import handle_embedding_rebuild
@@ -70,6 +70,7 @@ def create_app() -> FastAPI:
     app.include_router(jobs.router, prefix="/api")
     app.include_router(notes.router, prefix="/api")
     app.include_router(search.router, prefix="/api")
+    app.include_router(tables.router, prefix="/api")
     app.include_router(ask_router, prefix="/api")
     app.include_router(conversations_router, prefix="/api")
     return app

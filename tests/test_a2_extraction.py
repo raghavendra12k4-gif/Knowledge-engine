@@ -1,8 +1,12 @@
-﻿import time
+﻿import io
+import time
+import zipfile
 
 import pymupdf
+import pytest
 
 from app.core.config import settings
+from app.services.extract import _pptx_slide_texts
 
 
 def _wait_done(client, doc_id, timeout=12):
@@ -101,6 +105,73 @@ def test_pdf_upload_creates_chunks_and_page_images(client):
     assert (settings.pages_dir / str(doc_id)).exists()
 
 
+def _pptx_bytes_with_table(header, rows):
+    def escape(value: str) -> str:
+        return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+    def cell(value: str) -> str:
+        return (
+            "<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>"
+            f"<a:p><a:r><a:t>{escape(value)}</a:t></a:r></a:p>"
+            "</a:txBody></a:tc>"
+        )
+
+    all_rows = [header] + rows
+    trs = "".join("<a:tr>" + "".join(cell(value) for value in row) + "</a:tr>" for row in all_rows)
+    grid = "".join('<a:gridCol w="9600"/>' for _ in header)
+    table = f"<a:tbl><a:tblGrid>{grid}</a:tblGrid>{trs}</a:tbl>"
+
+    slide_xml = f'''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <p:cSld>
+    <p:spTree>
+      <p:sp>
+        <p:txBody>
+          <a:bodyPr/>
+          <a:lstStyle/>
+          <a:p><a:r><a:t>Sales table</a:t></a:r></a:p>
+        </p:txBody>
+      </p:sp>
+      <p:graphicFrame>
+        <p:nvGraphicFramePr><p:cNvPr id="2" name="Table"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>
+        <p:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></p:xfrm>
+        <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table">{table}</a:graphicData></a:graphic>
+      </p:graphicFrame>
+    </p:spTree>
+  </p:cSld>
+</p:sld>'''
+
+    content_types = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>
+  <Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>
+</Types>'''
+
+    presentation = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>
+  <p:sldIdLst>
+    <p:sldId id="256" r:id="rId2"/>
+  </p:sldIdLst>
+</p:presentation>'''
+
+    rels = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+</Relationships>'''
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", content_types)
+        zf.writestr("ppt/presentation.xml", presentation)
+        zf.writestr("ppt/_rels/presentation.xml.rels", rels)
+        zf.writestr("ppt/slides/slide1.xml", slide_xml)
+    return buf.getvalue()
+
+
 def test_pptx_upload_creates_slide_chunks(client):
     pptx = _pptx_bytes(["Slide 1 content", "Slide 2 content"])
     r = client.post(
@@ -116,6 +187,32 @@ def test_pptx_upload_creates_slide_chunks(client):
     assert [c["locator"]["type"] for c in chunks] == ["pptx", "pptx"]
     assert [c["locator"]["slide_start"] for c in chunks] == [1, 2]
     assert all(c["text"] for c in chunks)
+
+
+@pytest.fixture
+def pptx_with_table(tmp_path):
+    header = ["Region", "Q1", "Q2"]
+    rows = [
+        ["North", "10", "20"],
+        ["South", "30", "40"],
+        ["East", "50", "60"],
+    ]
+    path = tmp_path / "table.pptx"
+    path.write_bytes(_pptx_bytes_with_table(header, rows))
+    return path, header, rows
+
+
+def test_pptx_table_extraction_keeps_all_cells(pptx_with_table):
+    path, header, rows = pptx_with_table
+    slides = _pptx_slide_texts(path)
+    assert len(slides) == 1
+
+    text = slides[0]
+    expected_lines = {" | ".join(header)} | {" | ".join(row) for row in rows}
+    assert expected_lines <= set(text.splitlines())
+
+    for cell in [value for row in [header] + rows for value in row]:
+        assert cell in text
 
 
 def test_scanned_page_flags_needs_ocr(client):

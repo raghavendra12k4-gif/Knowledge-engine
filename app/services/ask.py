@@ -42,7 +42,7 @@ from app.providers.llm.factory import get_llm_provider
 from app.services import conversations as conversation_service
 from app.services.abstention import AbstentionDecision, should_abstain
 from app.services.memory import build_conversation_history, fetch_recent_messages
-from app.services.rag import RAGContext, build_rag_context
+from app.services.rag import RAGContext, build_rag_context, lexical_reranker
 from app.services.tracing import trace
 from app.services.verification import verify_answer
 
@@ -225,6 +225,7 @@ def _run_turn(
                 question,
                 history=history_text,
                 llm=llm,
+                reranker=lexical_reranker,
                 max_sources=8,
                 token_budget=6000,
             )

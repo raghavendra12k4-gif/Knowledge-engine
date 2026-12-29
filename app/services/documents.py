@@ -179,6 +179,15 @@ def delete_document(conn, doc_id) -> bool:
         conn.execute("DELETE FROM pages WHERE document_id = ?", (doc_id,))
     except sqlite3.Error:
         logger.exception("Failed to delete page rows for document %s", doc_id)
+    try:
+        conn.execute(
+            "DELETE FROM table_cells WHERE table_id IN "
+            "(SELECT id FROM document_tables WHERE document_id = ?)",
+            (doc_id,),
+        )
+        conn.execute("DELETE FROM document_tables WHERE document_id = ?", (doc_id,))
+    except sqlite3.Error:
+        logger.exception("Failed to delete table rows for document %s", doc_id)
     conn.execute("DELETE FROM jobs WHERE json_extract(payload, '$.document_id') = ?", (doc_id,))
     cur = conn.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
     conn.commit()

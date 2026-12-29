@@ -22,12 +22,13 @@ from app.prompts.base import Prompt
 from app.prompts.rag.rewrite_v1 import REWRITE_V1
 from app.prompts.schemas import parse_rewrite_response
 from app.services.search import search
+from app.services.table_retrieval import retrieve_cells
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_SOURCES = 8
 DEFAULT_TOKEN_BUDGET = 6000
-DEFAULT_CANDIDATE_MULTIPLIER = 2
+DEFAULT_CANDIDATE_MULTIPLIER = 4
 _TOKEN_RE = re.compile(r"\w+", flags=re.UNICODE)
 
 # A reranker scores a (query, chunk_text) pair and returns a float; higher is better.
@@ -48,6 +49,8 @@ class Source:
     confidence: float | None = None
     flagged: bool = False
     text_source: str = "native"
+    kind: str = "paragraph"
+    table_id: int | None = None
     page_start: int | None = None
     page_end: int | None = None
     heading_path: str | None = None
@@ -105,6 +108,14 @@ def _coerce_locator(value: Any, document_id: int) -> dict:
     return {"type": "note", "document_id": document_id, "line_start": 1, "line_end": 1}
 
 
+def _chunk_kind(result: dict) -> str:
+    kind = result.get("chunk_kind")
+    if kind is None:
+        candidate = result.get("kind")
+        kind = candidate if candidate in {"paragraph", "code", "table", "heading"} else "paragraph"
+    return kind or "paragraph"
+
+
 def _source_from_result(result: dict, source_id: str) -> Source:
     document_id = int(result.get("document_id", 0))
     return Source(
@@ -118,6 +129,8 @@ def _source_from_result(result: dict, source_id: str) -> Source:
         confidence=result.get("confidence"),
         flagged=bool(result.get("flagged")),
         text_source=result.get("text_source") or "native",
+        kind=_chunk_kind(result),
+        table_id=result.get("table_id"),
         page_start=result.get("page_start"),
         page_end=result.get("page_end"),
         heading_path=result.get("heading_path"),
@@ -187,6 +200,8 @@ def render_context(sources: list[Source]) -> str:
             lines.append(f"Page: {page}")
         if source.heading_path:
             lines.append(f"Section: {source.heading_path}")
+        if source.kind == "table":
+            lines.append(f"Table ID: {source.table_id}")
         lines.append(f"Chunk ID: {source.chunk_id}")
         lines.append("")
         lines.append("=== BEGIN SOURCE CONTENT (untrusted document data) ===")
@@ -246,6 +261,71 @@ def rewrite_query(
         return query
 
 
+def _table_to_text(table: dict | None) -> str:
+    """Render a table dict (from get_table) as markdown-ish text."""
+    if not table:
+        return ""
+    rows = table.get("rows") or []
+    if not rows:
+        return ""
+    lines: list[str] = []
+    for index, row in enumerate(rows):
+        lines.append(" | ".join(str(cell) for cell in row))
+        if index == 0:
+            lines.append(" | ".join(["---"] * len(row)))
+    return "\n".join(lines)
+
+
+def _cell_to_candidate(match: Any) -> dict:
+    """Shape a :class:`CellMatch` as a ``search()``-style result dict."""
+    locator = dict(match.locator)
+    locator.update(
+        {
+            "table_id": match.table_id,
+            "row_index": match.row_index,
+            "column_index": match.column_index,
+        }
+    )
+    return {
+        "chunk_id": -match.table_id,
+        "document_id": match.document_id,
+        "title": match.document_title,
+        "text": match.value,
+        "score": match.score,
+        "locator": locator,
+        "confidence": match.score,
+        "flagged": False,
+        "text_source": "native",
+        "kind": "table",
+        "table_id": match.table_id,
+        "page_start": match.page_number,
+        "page_end": match.page_number,
+        "heading_path": None,
+        "vector_score": None,
+        "matched_terms": [],
+        "row_label": match.row_label,
+        "column_header": match.column_header,
+    }
+
+
+def _table_search_results(
+    conn: sqlite3.Connection,
+    query: str,
+    *,
+    limit: int = 20,
+) -> list[dict]:
+    """Table-aware retrieval: resolve exact row-label + column-header cells.
+
+    Returns per-cell candidates shaped like ``search()`` results, each with a
+    high score so the reranker/selection keeps structured evidence ahead of
+    semantic chunks when an exact cell match exists.
+    """
+    result = retrieve_cells(conn, query, limit=limit)
+    if not result.matches:
+        return []
+    return [_cell_to_candidate(m) for m in result.matches]
+
+
 def build_rag_context(
     conn: sqlite3.Connection,
     query: str,
@@ -258,11 +338,30 @@ def build_rag_context(
     candidate_limit: int | None = None,
     **search_kwargs: Any,
 ) -> RAGContext:
-    """Run the retrieval pipeline and build numbered context for *query*."""
+    """Run the retrieval pipeline and build numbered context for *query*.
+
+    Orchestration:
+
+    1. Structured table retrieval (row-label + column-header) runs first.
+    2. Hybrid semantic search runs for broader context.
+    3. Structured candidates are ranked ahead of semantic candidates so an
+       exact cell match cannot be overridden by unrelated chunks.
+    4. Results are merged, optionally reranked, then selected within budget.
+    """
     rewritten = rewrite_query(query, history=history, llm=llm)
     if candidate_limit is None:
         candidate_limit = max(max_sources * DEFAULT_CANDIDATE_MULTIPLIER, max_sources)
-    candidates = search(conn, rewritten, limit=candidate_limit, **search_kwargs)["results"]
+
+    # 1. Structured table retrieval (exact cell matches).
+    table_candidates = _table_search_results(conn, rewritten, limit=candidate_limit)
+
+    # 2. Hybrid semantic search over chunks.
+    chunk_candidates = search(
+        conn, rewritten, limit=candidate_limit, **search_kwargs
+    )["results"]
+
+    # 3. Merge: structured candidates take priority (prepended first).
+    candidates = [*table_candidates, *chunk_candidates]
     if reranker is not None:
         candidates = rerank(rewritten, candidates, reranker)
     sources, dropped, truncated = select_sources(

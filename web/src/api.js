@@ -40,6 +40,10 @@ export const getDocumentChunks = (id, params = {}) => {
   return getJSON(`${BASE}/documents/${id}/chunks${qs ? `?${qs}` : ""}`);
 };
 export const getDocumentPages = (id) => getJSON(`${BASE}/documents/${id}/pages`);
+export const getDocumentTables = (id) => getJSON(`${BASE}/documents/${id}/tables`);
+export const getTable = (tableId) => getJSON(`${BASE}/tables/${tableId}`);
+export const searchTableCells = (q, limit = 20) =>
+  getJSON(`${BASE}/tables/search?q=${encodeURIComponent(q)}&limit=${encodeURIComponent(limit)}`);
 export const correctChunk = (docId, chunkId, text) =>
   fetch(`${BASE}/documents/${docId}/chunks/${chunkId}/correction`, {
     method: "PATCH",

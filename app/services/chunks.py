@@ -9,10 +9,12 @@ from __future__ import annotations
 import json
 import shutil
 import sqlite3
+from collections import deque
 from datetime import UTC, datetime
 
 from app.core.config import settings
 from app.core.locators import dumps_locator
+from app.services.tables import store_tables, wipe_tables
 
 
 def _now() -> str:
@@ -20,6 +22,7 @@ def _now() -> str:
 
 
 def wipe_document_derived(conn: sqlite3.Connection, document_id: int) -> None:
+    wipe_tables(conn, document_id)
     conn.execute("DELETE FROM chunks_fts WHERE document_id = ?", (document_id,))
     conn.execute("DELETE FROM chunks WHERE document_id = ?", (document_id,))
     conn.execute("DELETE FROM pages WHERE document_id = ?", (document_id,))
@@ -32,6 +35,24 @@ def remove_page_images(document_id: int) -> None:
             shutil.rmtree(path)
     except OSError:
         pass
+
+
+def _table_ids_for_chunks(
+    result, table_ids: list[int]
+) -> dict[int, int]:
+    """Match atomic table chunks to persisted tables by locator and order."""
+    queues: dict[str, deque[int]] = {}
+    for table, table_id in zip(result.tables, table_ids):
+        key = json.dumps(table.locator, sort_keys=True, ensure_ascii=False)
+        queues.setdefault(key, deque()).append(table_id)
+    mapping: dict[int, int] = {}
+    for chunk in result.chunks:
+        if chunk.kind != "table":
+            continue
+        key = json.dumps(chunk.locator, sort_keys=True, ensure_ascii=False)
+        if queues.get(key):
+            mapping[chunk.ordinal] = queues[key].popleft()
+    return mapping
 
 
 def store_extraction(
@@ -65,6 +86,10 @@ def store_extraction(
                 page.ocr_error,
             ),
         )
+    table_ids = store_tables(
+        conn, document_id=document_id, tables=result.tables
+    )
+    table_ids_by_chunk = _table_ids_for_chunks(result, table_ids)
     for chunk in result.chunks:
         locator_json = dumps_locator(chunk.locator)
         flagged = 0
@@ -73,8 +98,9 @@ def store_extraction(
         cur = conn.execute(
             """INSERT INTO chunks
                (document_id, ordinal, text, heading_path, page_start, page_end, locator,
-                token_count, confidence, flagged, text_source, embed_model, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)""",
+                token_count, confidence, flagged, text_source, kind, table_id,
+                embed_model, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)""",
             (
                 document_id,
                 chunk.ordinal,
@@ -87,6 +113,8 @@ def store_extraction(
                 chunk.confidence,
                 flagged,
                 chunk.text_source,
+                chunk.kind,
+                table_ids_by_chunk.get(chunk.ordinal),
                 now,
             ),
         )
@@ -130,7 +158,7 @@ def _list_manual_corrections(
 def list_chunks_for_document(conn: sqlite3.Connection, document_id: int) -> list[dict]:
     rows = conn.execute(
         """SELECT id, document_id, ordinal, text, heading_path, page_start, page_end,
-                  locator, token_count, confidence, flagged, text_source,
+                  locator, token_count, confidence, flagged, text_source, kind, table_id,
                   embed_model, created_at
            FROM chunks WHERE document_id = ? ORDER BY ordinal""",
         (document_id,),
@@ -150,7 +178,7 @@ def list_chunks_for_document(conn: sqlite3.Connection, document_id: int) -> list
 def get_chunk(conn: sqlite3.Connection, document_id: int, chunk_id: int) -> dict | None:
     row = conn.execute(
         """SELECT id, document_id, ordinal, text, heading_path, page_start, page_end,
-                  locator, token_count, confidence, flagged, text_source,
+                  locator, token_count, confidence, flagged, text_source, kind, table_id,
                   embed_model, created_at
            FROM chunks WHERE document_id = ? AND id = ?""",
         (document_id, chunk_id),

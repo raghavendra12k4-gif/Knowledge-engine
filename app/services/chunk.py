@@ -23,6 +23,7 @@ from app.core.locators import (
     build_pptx_locator,
 )
 from app.core.tokenization import count_embedding_tokens
+from app.services.tables import Table, parse_markdown_table
 
 TARGET_TOKENS = 320
 MAX_TOKENS = 420
@@ -46,6 +47,7 @@ class Block:
     kind: str = "paragraph"  # paragraph|code|table|heading
     confidence: float | None = None  # OCR line confidence; None = not OCR-derived
     text_source: str = "native"
+    table: Table | None = None
 
 
 @dataclass
@@ -59,6 +61,8 @@ class Chunk:
     token_count: int
     confidence: float | None = None
     text_source: str = "native"
+    kind: str = "paragraph"
+    table_id: int | None = None
 
     @property
     def embedding_text(self) -> str:
@@ -147,6 +151,7 @@ def split_text_blocks(text: str, *, document_id: int) -> list[Block]:
     blocks: list[Block] = []
     heading_stack: list[tuple[int, str]] = []
     in_fence = False
+    table_index = 0
     i = 0
     n = len(lines)
 
@@ -215,16 +220,25 @@ def split_text_blocks(text: str, *, document_id: int) -> list[Block]:
             while i < n and "|" in lines[i] and lines[i].strip():
                 buf.append(lines[i])
                 i += 1
+            locator = build_note_locator(
+                document_id=document_id, line_start=start, line_end=i
+            )
             blocks.append(
                 Block(
                     text="\n".join(buf).rstrip(),
                     heading_path=heading_path(),
-                    locator=build_note_locator(
-                    document_id=document_id, line_start=start, line_end=i
-                ),
+                    locator=locator,
                     kind="table",
+                    table=parse_markdown_table(
+                        buf,
+                        document_id=document_id,
+                        page_number=0,
+                        table_index=table_index,
+                        locator=locator,
+                    ),
                 )
             )
+            table_index += 1
             continue
 
         # Paragraph: contiguous non-empty, non-special lines.
@@ -388,6 +402,18 @@ def pack_blocks(blocks: list[Block], *, document_id: int, kind: str) -> list[Chu
                 line_start=min(lstarts) if lstarts else 1,
                 line_end=max(lends) if lends else 1,
             )
+        block_kinds = {b.kind for b in blocks_for_chunk}
+        if "table" in block_kinds:
+            chunk_kind = "table"
+        elif "code" in block_kinds:
+            chunk_kind = "code"
+        elif "heading" in block_kinds:
+            chunk_kind = "heading"
+        else:
+            chunk_kind = "paragraph"
+        table_id = None
+        if chunk_kind == "table" and blocks_for_chunk[0].table is not None:
+            table_id = blocks_for_chunk[0].table.id
         return Chunk(
             ordinal=0,
             text=text,
@@ -398,6 +424,8 @@ def pack_blocks(blocks: list[Block], *, document_id: int, kind: str) -> list[Chu
             token_count=count_embedding_tokens(embedding_text),
             confidence=chunk_confidence,
             text_source=text_source,
+            kind=chunk_kind,
+            table_id=table_id,
         )
 
     current: list[Block] = []
@@ -514,6 +542,10 @@ def pack_blocks(blocks: list[Block], *, document_id: int, kind: str) -> list[Chu
                     token_count=count_embedding_tokens(
                         build_embedding_text(part, chunk.heading_path)
                     ),
+                    confidence=chunk.confidence,
+                    text_source=chunk.text_source,
+                    kind=chunk.kind,
+                    table_id=chunk.table_id,
                 ))
         else:
             final.append(Chunk(**{**chunk.__dict__, "ordinal": 0}))
@@ -527,6 +559,14 @@ def pack_blocks(blocks: list[Block], *, document_id: int, kind: str) -> list[Chu
 def chunk_text_document(text: str, *, document_id: int, kind: str = "text") -> list[Chunk]:
     blocks = split_text_blocks(text, document_id=document_id)
     return pack_blocks(blocks, document_id=document_id, kind=kind)
+
+
+def chunk_text_document_with_tables(
+    text: str, *, document_id: int, kind: str = "text"
+) -> tuple[list[Chunk], list[Table]]:
+    blocks = split_text_blocks(text, document_id=document_id)
+    tables = [block.table for block in blocks if block.table is not None]
+    return pack_blocks(blocks, document_id=document_id, kind=kind), tables
 
 
 def chunk_docx_paragraphs(paragraphs: list[str], *, document_id: int) -> list[Chunk]:

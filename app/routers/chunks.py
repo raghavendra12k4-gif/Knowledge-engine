@@ -47,6 +47,8 @@ def list_chunks(
                 "confidence": r["confidence"],
                 "flagged": bool(r["flagged"]),
                 "text_source": r["text_source"],
+                "kind": r["kind"],
+                "table_id": r["table_id"],
             }
             for r in rows
         ]
@@ -70,6 +72,8 @@ def get_chunk_route(document_id: int, chunk_id: int, conn=Depends(get_db)):
         "confidence": row["confidence"],
         "flagged": bool(row["flagged"]),
         "text_source": row["text_source"],
+        "kind": row["kind"],
+        "table_id": row["table_id"],
     }
 
 
@@ -108,6 +112,8 @@ def correct_chunk(
         "confidence": row["confidence"],
         "flagged": bool(row["flagged"]),
         "text_source": row["text_source"],
+        "kind": row["kind"],
+        "table_id": row["table_id"],
     }
 
 

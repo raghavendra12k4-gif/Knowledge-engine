@@ -171,7 +171,7 @@ def _load_chunks(
     rows = conn.execute(
         f"SELECT c.id, c.document_id, c.text, c.heading_path, c.locator, "
         f"c.page_start, c.page_end, c.token_count, c.flagged, c.text_source, "
-        f"c.confidence, c.embed_model "
+        f"c.kind, c.table_id, c.confidence, c.embed_model "
         f"FROM chunks c WHERE c.id IN ({placeholders})",
         chunk_ids,
     ).fetchall()
@@ -226,6 +226,8 @@ def _base_result(
         "status": doc["status"],
         "created_at": doc["created_at"],
         "text": chunk["text"],
+        "chunk_kind": chunk["kind"] if "kind" in chunk.keys() else "paragraph",
+        "table_id": chunk["table_id"] if "table_id" in chunk.keys() else None,
         "highlight": highlight,
         "heading_path": chunk["heading_path"],
         "locator": locator,
